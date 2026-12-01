@@ -4861,7 +4861,8 @@ async function saveRevenueBatches() {
 // ═════════════════════════════════════════
 // 课时分成（合作老师班级）
 // 逻辑：新招课时费扣10%提成后90%的4成分成；续费课时费直接4成分成；
-//      分成与出勤挂钩：当月Cindy分成 = 单课时分成 × 当月出勤 × 40%
+//      K2007 不扣销售10%且五五分成（Cindy 50%），其余班级四六（Cindy 40%）；
+//      分成与出勤挂钩：当月Cindy分成 = 单课时分成 × 当月出勤 × 分成比例
 // ═════════════════════════════════════════
 function getBatchType(b) {
   if (b.batch_type) return b.batch_type;            // '新招' / '续费'
@@ -4897,12 +4898,17 @@ function splitAttExcl(name) {
   return null;
 }
 
-// 班级分成规则特例：不扣销售10%提成，直接按扣书费后课时费四六分成（Cindy 40%）
-// 命中班级时：新招 batch 也按 100% 课时费参与分成（等同续费的算法），分成比例仍为 40%
+// 班级分成规则特例：不扣销售10%提成，新招 batch 也按 100% 课时费参与分成（等同续费）
 const NO_SALES_CUT_CLASSES = ['K2007'];
 function isNoSalesCutClass(cls) {
   const n = String((cls && cls.name) || '').trim().toUpperCase();
   return NO_SALES_CUT_CLASSES.indexOf(n) >= 0;
+}
+// 分成比例特例：默认四六分成（Cindy 40%），K2007 五五分成（Cindy 50%）
+const HALF_HALF_CLASSES = ['K2007'];
+function splitRateOf(cls) {
+  const n = String((cls && cls.name) || '').trim().toUpperCase();
+  return HALF_HALF_CLASSES.indexOf(n) >= 0 ? 0.50 : 0.40;
 }
 // 计算参与分成课时费：新招默认×90%（扣销售10%），特例班级×100%
 function splittableFee(isNew, fee, noSalesCut) {
@@ -5044,7 +5050,8 @@ function renderSplit() {
           const d = Math.min(need, b.remain);
           b.remain -= d; need -= d;
           // 用未四舍五入的课单价(cindyPer)计算，与Excel口径一致；课单价列仍显示四舍五入到1位的值
-          if (months.includes(mm)) bMonth[bi][mm] += d * b.cindyPer * 0.40;
+          // 分成比例：默认四六（Cindy 40%），K2007 五五（Cindy 50%）
+          if (months.includes(mm)) bMonth[bi][mm] += d * b.cindyPer * splitRateOf(cls);
           if (need <= 0.001) break;
         }
       });
@@ -5075,7 +5082,8 @@ function renderSplit() {
     // 班级标题行
     html += '<tr' + headCls + '><td colspan="' + (8 + months.length * 2 + 1) + '">📚 ' + cls.name
       + ' <span style="font-weight:400;color:#475569">（' + stu.length + '人）</span>'
-      + (isNoSalesCutClass(cls) ? ' <span style="font-weight:400;color:#0369a1;background:#e0f2fe;padding:1px 8px;border-radius:10px;font-size:11px">不扣销售10% · 四六分成</span>' : '')
+      + (isNoSalesCutClass(cls) ? ' <span style="font-weight:400;color:#0369a1;background:#e0f2fe;padding:1px 8px;border-radius:10px;font-size:11px">不扣销售10%</span>' : '')
+      + (HALF_HALF_CLASSES.indexOf(String((cls && cls.name) || '').trim().toUpperCase()) >= 0 ? ' <span style="font-weight:400;color:#7c3aed;background:#ede9fe;padding:1px 8px;border-radius:10px;font-size:11px">五五分成</span>' : '')
       + '</td></tr>';
     html += clsRows;
     // 班级合计行：标签写在各月出勤列下（m月分成合计），金额与上方 m月课时分成 对齐；不再显示两月总计
@@ -5107,7 +5115,7 @@ function renderSplit() {
     + months.map(m => '<th>' + m + '月出勤</th><th class="split-cindy">' + m + '月课时分成</th>').join('')
     + '<th>剩余课时</th></tr>';
 
-  container.innerHTML = '<p style="font-size:12px;color:#64748b;margin:6px 0 12px">规则：参与分成课时费 = 课时费（缴费−书费）× 90%（新招）/ × 100%（续费）；K2007 班不扣销售10%，新招也按 100% 课时费参与分成（四六分成、Cindy 40%）；分成课单价 = 参与分成课时费 ÷ 报名课时（保留1位小数）；当月课时分成 = 分成课单价 × 当月出勤 × 40%（多批次按缴费先后 FIFO 消耗）；剩余课时 = 报名课时 − 缴费起累计出勤。学员行可拖拽排序（与教务系统实时同步）。</p>'
+  container.innerHTML = '<p style="font-size:12px;color:#64748b;margin:6px 0 12px">规则：参与分成课时费 = 课时费（缴费−书费）× 90%（新招）/ × 100%（续费）；K2007 班不扣销售10%，新招也按 100% 课时费参与分成，且为五五分成（Cindy 50%），其余班级四六分成（Cindy 40%）；分成课单价 = 参与分成课时费 ÷ 报名课时（保留1位小数）；当月课时分成 = 分成课单价 × 当月出勤 × 分成比例（多批次按缴费先后 FIFO 消耗）；剩余课时 = 报名课时 − 缴费起累计出勤。学员行可拖拽排序（与教务系统实时同步）。</p>'
     + '<div><table class="tbl-split"><thead>' + head + '</thead><tbody>' + html + '</tbody>'
     + '<tfoot><tr style="background:#fff;font-weight:700;font-size:15px;border-top:2px solid #cbd5e1">'
     + '<td colspan="8" style="text-align:left;font-size:15px;color:#0f172a">全部班级合计</td>'
@@ -5329,7 +5337,7 @@ function exportSplit() {
           if (b.remain <= 0) continue;
           const d = Math.min(need, b.remain);
           b.remain -= d; need -= d;
-          if (months.includes(mm)) bMonth[bi][mm] += d * b.cindyPer * 0.40;
+          if (months.includes(mm)) bMonth[bi][mm] += d * b.cindyPer * splitRateOf(cls);
           if (need <= 0.001) break;
         }
       });
