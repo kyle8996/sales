@@ -725,6 +725,7 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
         <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
           <h2 style="margin:0">确收明细 · 确认课时费收入</h2>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#475569;font-weight:600">统计年份 <span id="revYearSel"></span></label>
           <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#7c3aed;font-weight:600;cursor:pointer">
             <input type="checkbox" id="showGradRevenue" onchange="renderRevenue()"> 🎓 仅看毕业学员
           </label>
@@ -756,6 +757,7 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
           <label style="font-size:12px;color:#475569">合作老师：
             <select id="splitTeacher" onchange="renderSplit()" style="padding:5px 8px;border:1px solid #cbd5e1;border-radius:7px"></select>
           </label>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#475569;font-weight:600">统计年份 <span id="splitYearSel"></span></label>
           <span style="font-size:12px;color:#94a3b8" id="splitYearLabel"></span>
           <input type="text" id="splitNameSearch" placeholder="🔍 按姓名查询学员" oninput="renderSplit()" style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;min-width:160px">
           <div id="splitSummaryBar" style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap"></div>
@@ -1056,6 +1058,30 @@ if (!initSb()) document.addEventListener('DOMContentLoaded', initSb);
 
 // 当前统计年份（确收表 / 出勤过滤共用，避免跨年数据混入）
 const REVENUE_YEAR = new Date().getFullYear();
+// 各模块独立年份选择：默认当前年，可切到历史年份回看（数据层已全量加载 attendance）
+let _revenueYear = REVENUE_YEAR;   // 确收明细
+let _splitYear = REVENUE_YEAR;     // 课时分成
+// 通用可选年份：所有数据源出现过的年份 + 当前年 + 下一年（保证能提前切到次年、也能回看历史年）
+function _statYears() {
+  const set = new Set();
+  const scan = (rows, field) => (rows || []).forEach(r => {
+    const y = parseInt(String(r[field] || '').slice(0, 4), 10);
+    if (y >= 2000 && y <= 2100) set.add(y);
+  });
+  scan(_attendance, 'year');
+  scan(_customers, 'enrollment_date');
+  scan(_renewals, 'payment_date');
+  scan(_refunds, 'refund_date');
+  scan(_trialSessions, 'session_date');
+  set.add(REVENUE_YEAR);
+  set.add(REVENUE_YEAR + 1);
+  return Array.from(set).sort((a, b) => a - b);
+}
+// 渲染通用年份下拉（selectId/onchange 由调用方指定）
+function _yearSelectHTML(selectId, onchange, current, years) {
+  return '<select id="' + selectId + '" onchange="' + onchange + '" style="padding:5px 8px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;font-weight:600;color:#1e293b;background:#fff;cursor:pointer">' +
+    years.map(y => '<option value="' + y + '"' + (y === current ? ' selected' : '') + '>' + y + ' 年</option>').join('') + '</select>';
+}
 
 let _customers = [], _followups = [], _trialSchedule = [], _trialSessions = [], _classes = [], _renewals = [], _students = [], _attendance = [], _revenue_batches = [], _refunds = [], _referrals = [];
 let _revenueRefreshTimer = null;
@@ -1218,15 +1244,15 @@ async function refreshTrialData() {
   } catch(e) { console.warn('refreshTrialData error:', e.message); }
 }
 
-// 分页拉全量考勤（按年份），避免 Supabase 单次 1000 行上限截断
-// 说明：attendance 表 2026 年已超 1000 行，若不分页，K2005 等高位 id 班级的记录会被丢弃，
-// 导致确收明细 / 课时分成无法跟随教务出勤更新（显示 0 或缺失）。
+// 分页拉全量考勤（所有年份），避免 Supabase 单次 1000 行上限截断
+// 说明：1) attendance 表 2026 年已超 1000 行，必须分页，否则高位 id 班级记录被丢弃；
+//       2) 不再按年份过滤——全量加载后，确收明细 / 课时分成切换年份时历史数据才可用（2027 年回看 2026）。
 async function fetchAttendanceByYear(year) {
   let all = [];
   let from = 0;
   const PAGE = 1000;
   while (true) {
-    const { data, error } = await sb.from('attendance').select('id,student_id,year,month,hours').eq('year', year).range(from, from + PAGE - 1);
+    const { data, error } = await sb.from('attendance').select('id,student_id,year,month,hours').range(from, from + PAGE - 1);
     if (error) return { error };
     if (!data || data.length === 0) break;
     all = all.concat(data);
@@ -1257,7 +1283,7 @@ async function refreshRevenueData() {
   const withTimeout = (p, ms = 10000) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
   try {
     const [att, rb] = await Promise.all([
-      withTimeout(fetchAttendanceByYear(REVENUE_YEAR), 15000),
+      withTimeout(fetchAttendanceByYear(), 15000),
       withTimeout(fetchAllRevenueBatches(), 15000)
     ]);
     if (att.data) _attendance = att.data;
@@ -4279,8 +4305,9 @@ function classPhaseRank(cls) {
 
 function buildRevenueData() {
   const now = new Date();
-  const year = REVENUE_YEAR;
-  const currentMonth = now.getMonth() + 1;
+  const year = _revenueYear;
+  // 查看当前年：显示到当前月；回看历史年/提前看次年：显示全年 3-12 月
+  const currentMonth = (year === REVENUE_YEAR) ? now.getMonth() + 1 : 12;
   const startMonth = 3;
   const months = [];
   for (let m = startMonth; m <= currentMonth; m++) months.push(m);
@@ -4537,6 +4564,9 @@ function renderRevenue() {
   if (!container) return;
   const data = buildRevenueData();
   const { year, currentMonth, months, classes, grandTotal, remainingTotal, monthlyTotals, nopriceCount } = data;
+  // 年份选择器（独立于销售图表 / 课时分成）
+  const revYearSel = document.getElementById('revYearSel');
+  if (revYearSel) revYearSel.innerHTML = _yearSelectHTML('revenueYear', 'switchRevenueYear(this.value)', year, _statYears());
 
   const monthHeads = months.map(m => '<th>' + m + '月</th>').join('');
 
@@ -4603,6 +4633,13 @@ function renderRevenue() {
 
   container.innerHTML = html;
   enableRevenueDragSort();
+}
+// 切换确收明细年份：整页按所选年份重算
+function switchRevenueYear(year) {
+  const y = parseInt(year, 10);
+  if (!y) return;
+  _revenueYear = y;
+  renderRevenue();
 }
 
 // ══════════════════════════════════════════
@@ -4977,12 +5014,15 @@ function renderSplit() {
     teacherSel.value = teachers.includes('Cindy') ? 'Cindy' : teachers[0];
   }
   const teacher = teacherSel ? teacherSel.value : 'Cindy';
-  const year = REVENUE_YEAR;
-  const currentMonth = new Date().getMonth() + 1;
+  const year = _splitYear;
+  // 当前年显示到当前月；回看历史年/提前看次年显示全年 8-12 月
+  const currentMonth = (year === REVENUE_YEAR) ? new Date().getMonth() + 1 : 12;
   const startMonth = 8;
   const months = [];
   for (let m = startMonth; m <= currentMonth; m++) months.push(m);
   if (yearLbl) yearLbl.textContent = year + '年' + startMonth + '月–' + currentMonth + '月';
+  const splitYearSel = document.getElementById('splitYearSel');
+  if (splitYearSel) splitYearSel.innerHTML = _yearSelectHTML('splitYear', 'switchSplitYear(this.value)', year, _statYears());
 
   const fmt1 = v => { const r = Math.round(v * 10) / 10; return r % 1 === 0 ? String(r) : r.toFixed(1); };
   const fmtMoney = v => { const r = Math.round(v * 10) / 10; return r % 1 === 0 ? '¥' + r : '¥' + r.toFixed(1); };
@@ -5167,6 +5207,13 @@ function renderSplit() {
     + '</tr></tfoot></table></div>';
   enableSplitDragSort();
 }
+// 切换课时分成年份：整页按所选年份重算
+function switchSplitYear(year) {
+  const y = parseInt(year, 10);
+  if (!y) return;
+  _splitYear = y;
+  renderSplit();
+}
 async function refreshStudentsData() {
   try {
     const r = await withTimeout(sb.from('students').select('*'), 8000);
@@ -5308,8 +5355,8 @@ function exportSplit() {
   const teacherSel = document.getElementById('splitTeacher');
   const classSel = document.getElementById('splitClassFilter');
   const teacher = teacherSel ? teacherSel.value : 'Cindy';
-  const year = REVENUE_YEAR;
-  const currentMonth = new Date().getMonth() + 1;
+  const year = _splitYear;
+  const currentMonth = (year === REVENUE_YEAR) ? new Date().getMonth() + 1 : 12;
   const startMonth = 8;
   const months = [];
   for (let m = startMonth; m <= currentMonth; m++) months.push(m);
