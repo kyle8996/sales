@@ -1061,6 +1061,12 @@ const REVENUE_YEAR = new Date().getFullYear();
 // 各模块独立年份选择：默认当前年，可切到历史年份回看（数据层已全量加载 attendance）
 let _revenueYear = REVENUE_YEAR;   // 确收明细
 let _splitYear = REVENUE_YEAR;     // 课时分成
+// 起始月份按年份决定（历史原因，只对 2026 及以前有效）：
+//   校区 2026 年 3 月才开业 → 图表/确收从 3 月起；Cindy 老师 2026 年 8 月才入职 → 分成从 8 月起。
+//   2027 年及以后均为完整自然年，一律从 1 月起。
+function _openingStartMonth(year, baseMonth) {
+  return Number(year) <= 2026 ? baseMonth : 1;
+}
 // 通用可选年份：所有数据源出现过的年份 + 当前年 + 下一年（保证能提前切到次年、也能回看历史年）
 function _statYears() {
   const set = new Set();
@@ -1718,8 +1724,9 @@ let _scYear = REVENUE_YEAR;
 function _scMonths(year) {
   const now = new Date();
   const end = (now.getFullYear() === year) ? now.getMonth() + 1 : 12;
+  const start = _openingStartMonth(year, 3);  // 2026 从3月开业起；2027+ 从1月起
   const out = [];
-  for (let m = 3; m <= Math.max(3, end); m++) {
+  for (let m = start; m <= Math.max(start, end); m++) {
     out.push({ key: year + '-' + String(m).padStart(2, '0'), label: m + '月' });
   }
   return out;
@@ -1929,6 +1936,12 @@ async function renderSalesCharts() {
   box.innerHTML = '<div style="padding:36px;text-align:center;color:#94a3b8">图表数据加载中…</div>';
   await ensureTrialData();
   const rows = buildSalesChartData(_scYear);
+  const _scHint = document.getElementById('scHint');
+  if (_scHint) {
+    const sm = _openingStartMonth(_scYear, 3);
+    const em = rows.length ? rows[rows.length - 1].label : (sm + '月');
+    _scHint.textContent = '统计区间：' + _scYear + '年' + sm + '月–' + em;
+  }
   const labels = rows.map(r => r.label);
   const sum = k => rows.reduce((s, r) => s + r[k], 0);
   const nv = sum('trialVisited'), sv = sum('trialSigned');
@@ -4306,9 +4319,10 @@ function classPhaseRank(cls) {
 function buildRevenueData() {
   const now = new Date();
   const year = _revenueYear;
-  // 查看当前年：显示到当前月；回看历史年/提前看次年：显示全年 3-12 月
+  // 查看当前年：显示到当前月；回看历史年/提前看次年：显示全年
+  // 起始月：2026 从3月开业起；2027+ 从1月起
   const currentMonth = (year === REVENUE_YEAR) ? now.getMonth() + 1 : 12;
-  const startMonth = 3;
+  const startMonth = _openingStartMonth(year, 3);
   const months = [];
   for (let m = startMonth; m <= currentMonth; m++) months.push(m);
 
@@ -4563,7 +4577,7 @@ function renderRevenue() {
   const container = document.getElementById('revenueContainer');
   if (!container) return;
   const data = buildRevenueData();
-  const { year, currentMonth, months, classes, grandTotal, remainingTotal, monthlyTotals, nopriceCount } = data;
+  const { year, startMonth, currentMonth, months, classes, grandTotal, remainingTotal, monthlyTotals, nopriceCount } = data;
   // 年份选择器（独立于销售图表 / 课时分成）
   const revYearSel = document.getElementById('revYearSel');
   if (revYearSel) revYearSel.innerHTML = _yearSelectHTML('revenueYear', 'switchRevenueYear(this.value)', year, _statYears());
@@ -4582,7 +4596,7 @@ function renderRevenue() {
       pill('未消耗课时费用', String(Math.round(remainingTotal)), '#ea580c', '#fff7ed', '#fed7aa');
   }
 
-  let html = '<p style="font-size:12px;color:#64748b;margin:6px 0 12px">确收 = 本月实际出勤课时 × 课单价（按缴费批次先进先出 FIFO 精确匹配，处理课单价前后不同的情况）。统计区间：' + year + '年3月–' + year + '年' + currentMonth + '月。' +
+  let html = '<p style="font-size:12px;color:#64748b;margin:6px 0 12px">确收 = 本月实际出勤课时 × 课单价（按缴费批次先进先出 FIFO 精确匹配，处理课单价前后不同的情况）。统计区间：' + year + '年' + startMonth + '月–' + year + '年' + currentMonth + '月。' +
     (nopriceCount > 0 ? ' <span style="color:#dc2626">红色行共 ' + nopriceCount + ' 名学员未设置课单价，未计入合计；点击右侧「编辑」即可录入缴费批次。</span>' : '') +
     '</p>' +
     '<div><table class="rev-table">' +
@@ -4718,7 +4732,7 @@ async function reorderRevenueStudents(classId, dragId, targetId) {
 
 function exportRevenue() {
   const data = buildRevenueData();
-  const { year, currentMonth, months, classes, grandTotal, remainingTotal } = data;
+  const { year, startMonth, currentMonth, months, classes, grandTotal, remainingTotal } = data;
   const headers = ['班级', '学员'].concat(months.map(m => m + '月确收')).concat(['确收合计', '未消耗课时费用', '状态']);
   const rows = [];
   classes.forEach(({ cls, students }) => {
@@ -4733,7 +4747,7 @@ function exportRevenue() {
     });
   });
   rows.push(['全机构合计', '', ...months.map(() => ''), grandTotal.toFixed(1), String(Math.round(remainingTotal)), '']);
-  exportCSV(headers, rows, 'DK邻里确收表_' + year + '年3月-' + currentMonth + '月_' + new Date().toISOString().substring(0, 10) + '.csv');
+  exportCSV(headers, rows, 'DK邻里确收表_' + year + '年' + startMonth + '月-' + currentMonth + '月_' + new Date().toISOString().substring(0, 10) + '.csv');
 }
 
 // ══════════════════════════════════════════
@@ -5015,9 +5029,10 @@ function renderSplit() {
   }
   const teacher = teacherSel ? teacherSel.value : 'Cindy';
   const year = _splitYear;
-  // 当前年显示到当前月；回看历史年/提前看次年显示全年 8-12 月
+  // 当前年显示到当前月；回看历史年/提前看次年显示全年
+  // 起始月：2026 从8月(Cindy入职)起；2027+ 从1月起
   const currentMonth = (year === REVENUE_YEAR) ? new Date().getMonth() + 1 : 12;
-  const startMonth = 8;
+  const startMonth = _openingStartMonth(year, 8);
   const months = [];
   for (let m = startMonth; m <= currentMonth; m++) months.push(m);
   if (yearLbl) yearLbl.textContent = year + '年' + startMonth + '月–' + currentMonth + '月';
@@ -5357,7 +5372,7 @@ function exportSplit() {
   const teacher = teacherSel ? teacherSel.value : 'Cindy';
   const year = _splitYear;
   const currentMonth = (year === REVENUE_YEAR) ? new Date().getMonth() + 1 : 12;
-  const startMonth = 8;
+  const startMonth = _openingStartMonth(year, 8);
   const months = [];
   for (let m = startMonth; m <= currentMonth; m++) months.push(m);
   const nameSearch = (document.getElementById('splitNameSearch').value || '').toLowerCase();
