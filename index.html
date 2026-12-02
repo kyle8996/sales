@@ -88,6 +88,12 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
 .sc-toggle:hover{border-color:#ea580c;color:#ea580c}
 .sc-note{font-size:10px;color:#94a3b8;margin:8px 2px 0;line-height:1.5}
 .sc-section-title{font-size:12px;font-weight:700;color:#334155;margin:2px 0 6px}
+/* 年份选择：紧凑一行，位于统计卡片上方 */
+.sc-year-bar{display:flex;align-items:center;gap:8px;margin:0 2px 8px;font-size:11px;color:#64748b}
+.sc-year-label{font-weight:700;color:#334155}
+.sc-year-select{background:#fff;border:1px solid #cbd5e1;color:#1e293b;border-radius:6px;padding:3px 10px;font-size:12px;font-weight:700;cursor:pointer}
+.sc-year-select:hover{border-color:#ea580c;color:#ea580c}
+.sc-year-hint{color:#94a3b8}
 #salesLedger{flex-shrink:0}
 #sec-sales .card h2,
 #calendarCard h2,
@@ -1681,8 +1687,9 @@ function switchSalesSubTab(sub) {
 // ═══════════════════════════════════════
 // 销售图表（独立子Tab）：统计口径与「月度销售台账」「试听月历统计」完全一致
 // ═══════════════════════════════════════
-function _scMonths() {
-  const year = REVENUE_YEAR;
+// 销售图表当前查看年份（默认当前年；用年份选择器切换，整页随之刷新）
+let _scYear = REVENUE_YEAR;
+function _scMonths(year) {
   const now = new Date();
   const end = (now.getFullYear() === year) ? now.getMonth() + 1 : 12;
   const out = [];
@@ -1694,8 +1701,8 @@ function _scMonths() {
 function _scNames(rows, key) {
   return new Set(rows.map(r => String(r[key] || '').trim()).filter(Boolean));
 }
-function buildSalesChartData() {
-  return _scMonths().map(mo => {
+function buildSalesChartData(year) {
+  return _scMonths(year).map(mo => {
     // 新招：status=已报名 且报名日期在该月，按姓名去重（与 renderSalesLedger 一致）
     const newC = _customers.filter(c => c.status === '已报名' && String(c.enrollment_date || '').startsWith(mo.key));
     // 续费：缴费日期在该月，按姓名去重
@@ -1726,6 +1733,28 @@ function buildSalesChartData() {
       net: newCash + renCash - refCash
     };
   });
+}
+// 可选年份：数据里出现过的年份 + 当前年 + 下一年（保证能提前切到 2027 查看）
+function _scAvailableYears() {
+  const set = new Set();
+  const scan = (rows, field) => (rows || []).forEach(r => {
+    const y = parseInt(String(r[field] || '').slice(0, 4), 10);
+    if (y >= 2000 && y <= 2100) set.add(y);
+  });
+  scan(_customers, 'enrollment_date');
+  scan(_renewals, 'payment_date');
+  scan(_refunds, 'refund_date');
+  scan(_trialSessions, 'session_date');
+  set.add(REVENUE_YEAR);
+  set.add(REVENUE_YEAR + 1);
+  return Array.from(set).sort((a, b) => a - b);
+}
+// 切换年份：整页重绘（统计卡片 + 月度表 + 4 张图都取 _scYear）
+function switchSalesChartYear(year) {
+  const y = parseInt(year, 10);
+  if (!y) return;
+  _scYear = y;
+  renderSalesCharts();
 }
 function _scNiceMax(max) {
   if (!(max > 0)) return 10;
@@ -1873,7 +1902,7 @@ async function renderSalesCharts() {
   if (!box) return;
   box.innerHTML = '<div style="padding:36px;text-align:center;color:#94a3b8">图表数据加载中…</div>';
   await ensureTrialData();
-  const rows = buildSalesChartData();
+  const rows = buildSalesChartData(_scYear);
   const labels = rows.map(r => r.label);
   const sum = k => rows.reduce((s, r) => s + r[k], 0);
   const nv = sum('trialVisited'), sv = sum('trialSigned');
@@ -1895,9 +1924,18 @@ async function renderSalesCharts() {
     { title: '试听上门与报名', series: series([['试听上门','#06b6d4','trialVisited'],['试听报名','#22c55e','trialSigned']]), opt: {} },
     { title: '当面转化率（%）', series: series([['当面转化率','#ea580c','rate']]), opt: { fmtY: v => v.toFixed(0) + '%', fmtVal: v => v.toFixed(1) + '%' } }
   ];
-  box.innerHTML =
+  const years = _scAvailableYears();
+  const emptyYear = rows.every(r => !r.newCount && !r.renewCount && !r.refundCount && !r.trialVisited && !r.newCash && !r.renCash && !r.refCash);
+  const yearBar = '<div class="sc-year-bar">' +
+    '<span class="sc-year-label">统计年份</span>' +
+    '<select id="scYearSelect" class="sc-year-select" onchange="switchSalesChartYear(this.value)">' +
+      years.map(y => '<option value="' + y + '"' + (y === _scYear ? ' selected' : '') + '>' + y + ' 年</option>').join('') +
+    '</select>' +
+    '<span class="sc-year-hint">切换年份后，上方统计、月度明细表与下方图表整页同步刷新' + (emptyYear ? ' · 该年份暂无数据' : '') + '</span>' +
+  '</div>';
+  box.innerHTML = yearBar +
     '<div class="sc-kpis">' + kpis.map(x => '<div class="sc-kpi" style="--accent:' + x.c + '"><div class="k">' + x.k + '</div><div class="v">' + x.v + '</div></div>').join('') + '</div>' +
-    '<div class="sc-section-title">月度明细表</div>' +
+    '<div class="sc-section-title">' + _scYear + ' 年月度明细表</div>' +
     _scTable(rows) +
     '<div class="sc-chart-toolbar"><span>曲线图数值标注</span><button type="button" id="scToggleVals" class="sc-toggle" onclick="toggleSalesChartValues()">' + (_scShowValues ? '隐藏数值' : '显示数值') + '</button></div>' +
     '<div class="sc-charts">' + _scBuildChartsHTML() + '</div>' +
