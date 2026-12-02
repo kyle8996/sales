@@ -4413,7 +4413,12 @@ function buildRevenueData() {
     });
     if (rfFeeFull > 0 && !_refundApplied.has(student.id)) {
       _refundApplied.add(student.id);
-      remainingValueRaw -= rfFeeFull;
+      // 退费学员未消耗 = 剩余课时费 − 退费金额。全额退费时二者相等，会留下 ±0.0x 的浮点尾数
+      // （如 8875.909 − 8875.9 = 0.009），多个学员累加会把全机构合计抬过 .5 边界，导致总计四舍五入多 1 元。
+      // 用户 Excel 口径：全额退费的尾数直接记 0。残值 <0.5 元视为浮点尾数归零；
+      // 若残值 ≥0.5 元说明是部分退费（退课时费 < 剩余课时费），仍按差额保留，避免误伤。
+      const residual = remainingValueRaw - rfFeeFull;
+      remainingValueRaw = Math.abs(residual) < 0.5 ? 0 : residual;
     }
     // 以「整数角」(0.1元) 为单位保存未消耗费用：直接从原始累加值取整，避免对“已舍入的显示值”二次 round 带来的浮点边界偏差
     const remainingValueInt = Math.round(remainingValueRaw * 10);
