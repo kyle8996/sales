@@ -4434,42 +4434,51 @@ function buildRevenueData() {
     return salesBatches;
   }
 
-  function calcStudentRevenue(student, classId) {
-    const batches = getStudentBatches(student, classId);
-    if (batches.length === 0) {
-      return { hasPrice: false, monthRevenue: {}, total: 0, overflow: false };
-    }
-
-    // 出勤（按月份升序）
-    // 注意：attendance 表没有 class_id，班级隔离通过上面 getStudentBatches 的 classId 过滤实现；
-    // 同一个学员在不同班级会有独立的 students 记录和对应的 attendance 记录。
-    const att = _attendance.filter(a => a.student_id === student.id && a.year === year && a.month >= startMonth && a.month <= currentMonth);
-    att.sort((a, b) => a.month - b.month);
-
-    // 剩余课时池
-    const pool = batches.map(b => ({ remain: b.hours, unit_price: b.unit_price, date: b.date }));
-    const monthRevenue = {};
-    months.forEach(m => monthRevenue[m] = 0);
+  // 按 FIFO 消耗一个课时池；onDeduct 可选，用于把本月确收记到 monthRevenue。
+  // 缴费日 <= 出勤当月月底才可用；「年前缴费」或空日期视为最早批次。
+  // 月份上限取 attendance 记录自身的 year/month，因此既可用于“所选年份”，也可用于“截至今天”的全量口径。
+  function consumeAttendance(pool, attList, onDeduct) {
     let overflow = false;
-
-    att.forEach(a => {
-      const m = a.month;
+    const sorted = [...attList].sort((a, b) => (Number(a.year) - Number(b.year)) || (Number(a.month) - Number(b.month)));
+    sorted.forEach(a => {
+      const y = Number(a.year), m = Number(a.month);
       let need = parseFloat(a.hours) || 0;
       if (need <= 0) return;
-      // 该月可用批次：缴费日 <= 当月月底（未来批次不参与）；
-      // 「年前缴费」或空日期视为最早批次，所有月份均可使用
-      const monthUpper = year + '-' + (m < 10 ? '0' + m : m) + '-31';
+      const monthUpper = y + '-' + (m < 10 ? '0' + m : m) + '-31';
       for (const b of pool) {
         if (b.date && b.date !== '年前缴费' && b.date > monthUpper) continue;
         if (b.remain <= 0) continue;
         const deduct = Math.min(need, b.remain);
-        monthRevenue[m] += deduct * b.unit_price;
+        if (onDeduct) onDeduct(m, deduct, b);
         b.remain -= deduct;
         need -= deduct;
         if (need <= 0) break;
       }
       if (need > 0.001) overflow = true;
     });
+    return overflow;
+  }
+
+  function calcStudentRevenue(student, classId) {
+    const batches = getStudentBatches(student, classId);
+    if (batches.length === 0) {
+      return { hasPrice: false, monthRevenue: {}, total: 0, overflow: false };
+    }
+
+    const today = new Date();
+    const todayYear = today.getFullYear();
+    const todayMonth = today.getMonth() + 1;
+
+    // 出勤（按月份升序）
+    // 注意：attendance 表没有 class_id，班级隔离通过上面 getStudentBatches 的 classId 过滤实现；
+    // 同一个学员在不同班级会有独立的 students 记录和对应的 attendance 记录。
+    const att = _attendance.filter(a => a.student_id === student.id && Number(a.year) === year && Number(a.month) >= startMonth && Number(a.month) <= currentMonth);
+
+    // 剩余课时池（用于“所选年份”的月度确收）
+    const pool = batches.map(b => ({ remain: b.hours, unit_price: b.unit_price, date: b.date }));
+    const monthRevenue = {};
+    months.forEach(m => monthRevenue[m] = 0);
+    const overflow = consumeAttendance(pool, att, (m, deduct, b) => { monthRevenue[m] += deduct * b.unit_price; });
 
     // 保留精确月度确收（未舍入），供合计行精确累加使用，避免逐学员舍入误差累积
     const monthRevenueRaw = {};
@@ -4478,10 +4487,19 @@ function buildRevenueData() {
     months.forEach(m => monthRevenue[m] = Math.round(monthRevenue[m] * 10) / 10);
     const total = months.reduce((s, m) => s + monthRevenue[m], 0);
     const totalRaw = months.reduce((s, m) => s + monthRevenueRaw[m], 0);
-    // 未消耗课时费用：剩余课时 = 缴费批次池经本年考勤消耗后尚未使用的课时（动态计算，不依赖可能过期的 remaining_hours 字段）
+
+    // 未消耗课时费用：口径固定为「截至今天」，与上方年份选择无关。
+    // 切到 2027 回看时，不能把 2026 已上过的课当成 0，否则剩余课时会回到满分、费用虚高。
+    // 用独立的课时池重放“今天及以前”的全部考勤（不按所选年份过滤），不依赖可能过期的 remaining_hours 字段。
+    const lifetimeAtt = _attendance.filter(a => a.student_id === student.id && (
+      Number(a.year) < todayYear || (Number(a.year) === todayYear && Number(a.month) <= todayMonth)
+    ));
+    const remainingPool = batches.map(b => ({ remain: b.hours, unit_price: b.unit_price, date: b.date }));
+    consumeAttendance(remainingPool, lifetimeAtt);
+
     // 按 FIFO，最早批次先被消耗，剩余课时自然落在最新批次，直接按各批次剩余课时 × 单价累加即可（自动兼容课单价前后不同）
     let remainingValueRaw = 0;
-    for (const b of pool) { remainingValueRaw += b.remain * b.unit_price; }
+    for (const b of remainingPool) { remainingValueRaw += b.remain * b.unit_price; }
     // 退费联动：扣减该学员退课时费（按姓名匹配 refunds 表；每位学员仅扣一次，避免多班级重复扣减）
     let rfFeeFull = 0, rfHoursFull = 0;
     _refunds.forEach(rf => {
@@ -4593,14 +4611,14 @@ function renderRevenue() {
     sumBar.innerHTML =
       pill('本月确收（' + currentMonth + '月）', (monthlyTotals[currentMonth] || 0).toFixed(1), '#2563eb', '#eff6ff', '#bfdbfe') +
       pill('校区总确收合计', grandTotal.toFixed(1), '#1d4ed8', '#eef2ff', '#c7d2fe') +
-      pill('未消耗课时费用', String(Math.round(remainingTotal)), '#ea580c', '#fff7ed', '#fed7aa');
+      pill('未消耗课时费用(截至今天)', String(Math.round(remainingTotal)), '#ea580c', '#fff7ed', '#fed7aa');
   }
 
-  let html = '<p style="font-size:12px;color:#64748b;margin:6px 0 12px">确收 = 本月实际出勤课时 × 课单价（按缴费批次先进先出 FIFO 精确匹配，处理课单价前后不同的情况）。统计区间：' + year + '年' + startMonth + '月–' + year + '年' + currentMonth + '月。' +
+  let html = '<p style="font-size:12px;color:#64748b;margin:6px 0 12px">确收 = 本月实际出勤课时 × 课单价（按缴费批次先进先出 FIFO 精确匹配，处理课单价前后不同的情况）。统计区间：' + year + '年' + startMonth + '月–' + year + '年' + currentMonth + '月。「未消耗课时费用」固定按截至今天计算，不随年份切换变化。' +
     (nopriceCount > 0 ? ' <span style="color:#dc2626">红色行共 ' + nopriceCount + ' 名学员未设置课单价，未计入合计；点击右侧「编辑」即可录入缴费批次。</span>' : '') +
     '</p>' +
     '<div><table class="rev-table">' +
-    '<thead><tr><th style="text-align:left">班级</th><th style="text-align:left">学员</th>' + monthHeads + '<th>确收合计</th><th>未消耗课时费用</th><th>状态</th><th>操作</th></tr></thead><tbody>';
+    '<thead><tr><th style="text-align:left">班级</th><th style="text-align:left">学员</th>' + monthHeads + '<th>确收合计</th><th>未消耗课时费用<br><span style="font-weight:400;font-size:10px;color:#94a3b8">截至今天</span></th><th>状态</th><th>操作</th></tr></thead><tbody>';
 
   classes.forEach(({ cls, students }) => {
     if (students.length === 0) return;
@@ -4733,7 +4751,7 @@ async function reorderRevenueStudents(classId, dragId, targetId) {
 function exportRevenue() {
   const data = buildRevenueData();
   const { year, startMonth, currentMonth, months, classes, grandTotal, remainingTotal } = data;
-  const headers = ['班级', '学员'].concat(months.map(m => m + '月确收')).concat(['确收合计', '未消耗课时费用', '状态']);
+  const headers = ['班级', '学员'].concat(months.map(m => m + '月确收')).concat(['确收合计', '未消耗课时费用(截至今天)', '状态']);
   const rows = [];
   classes.forEach(({ cls, students }) => {
     if (students.length === 0) return;
