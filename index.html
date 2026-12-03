@@ -48,6 +48,7 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
 .ledger-value{font-size:20px;font-weight:700;color:#fff;margin:0}
 /* 统一各页卡片为等高固定卡片（参照客户管理）：高度固定、内部滚动，六页完全一致 */
 #sec-sales .card,
+#sec-ops .card,
 #sec-customers .card,
 #sec-trials .card#calendarCard,
 #sec-trials .card#sessionsCard,
@@ -60,7 +61,7 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
   overflow:hidden;
 }
 #sec-sales:not(.active) .card{display:none}
-/* 销售图表（独立区块，sc- 前缀，不影响现有排版） */
+/* 校区运营图表区块（sc- 前缀，不影响现有排版） */
 /* 顶部统计：固定 6 列一行，压低高度，给下方明细表和图表让出空间 */
 .sc-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin:6px 0 10px}
 @media(max-width:1200px){.sc-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
@@ -89,6 +90,10 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
 .sc-toggle:hover{border-color:#ea580c;color:#ea580c}
 .sc-note{font-size:10px;color:#94a3b8;margin:8px 2px 0;line-height:1.5}
 .sc-section-title{font-size:12px;font-weight:700;color:#334155;margin:2px 0 6px}
+/* 校区运营：运营数据 / 运营图表 两个分组 */
+.sc-group{margin-top:6px}
+.sc-group-title{font-size:13px;font-weight:700;color:#1e293b;padding:6px 10px;background:#f1f5f9;border-left:3px solid #1d4ed8;border-radius:6px;margin-bottom:8px}
+.sc-charts-group{margin-top:14px}
 /* 年份选择：紧凑一行，位于统计卡片上方 */
 .sc-year-bar{display:flex;align-items:center;gap:8px;margin:0 2px 8px;font-size:11px;color:#64748b}
 .sc-year-label{font-weight:700;color:#334155}
@@ -97,6 +102,7 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
 .sc-year-hint{color:#94a3b8}
 #salesLedger{flex-shrink:0}
 #sec-sales .card h2,
+#sec-ops .card h2,
 #calendarCard h2,
 #sec-customers .card h2,
 #sec-reminders .card h2,
@@ -360,6 +366,7 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
   <h1>📊 销售业务系统</h1>
   <div class="tabs">
     <button class="active" onclick="switchTab('sales')">销售管理</button>
+    <button onclick="switchTab('ops')">校区运营</button>
     <button onclick="switchTab('customers')">客户管理</button>
     <button onclick="switchTab('trials')">试听邀约</button>
     <button onclick="switchTab('reminders')">跟进提醒<span class="nav-badge" id="reminderBadge" style="display:none">0</span></button>
@@ -446,7 +453,6 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
           <button class="active" data-sub="new" onclick="switchSalesSubTab('new')" id="salestab-new">新招学员</button>
           <button data-sub="renewal" onclick="switchSalesSubTab('renewal')" id="salestab-renewal">在读续费</button>
           <button data-sub="refund" onclick="switchSalesSubTab('refund')" id="salestab-refund">退费学员</button>
-          <button data-sub="chart" onclick="switchSalesSubTab('chart')" id="salestab-chart">销售图表</button>
         </div>
         <div class="toolbar" style="margin-left:auto">
           <div class="msel" id="msel-salesSource"><button type="button" class="msel-btn" id="msel-salesSource-btn" onclick="mselToggle('salesSource', event)"><span id="msel-salesSource-label">一级渠道</span><span style="font-size:10px">▾</span></button><div class="msel-panel" id="msel-salesSource-panel"></div></div>
@@ -495,7 +501,6 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
           <button data-sub="new" onclick="switchSalesSubTab('new')" id="salestab2-new">新招学员</button>
           <button class="active" data-sub="renewal" onclick="switchSalesSubTab('renewal')" id="salestab2-renewal">在读续费</button>
           <button data-sub="refund" onclick="switchSalesSubTab('refund')" id="salestab2-refund">退费学员</button>
-          <button data-sub="chart" onclick="switchSalesSubTab('chart')" id="salestab2-chart">销售图表</button>
         </div>
         <div class="toolbar" style="margin-left:auto">
           <select id="renewalFilterClass" onchange="renderRenewals()"><option value="all">全部班级</option></select>
@@ -538,7 +543,6 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
           <button data-sub="new" onclick="switchSalesSubTab('new')" id="salestab3-new">新招学员</button>
           <button data-sub="renewal" onclick="switchSalesSubTab('renewal')" id="salestab3-renewal">在读续费</button>
           <button class="active" data-sub="refund" onclick="switchSalesSubTab('refund')" id="salestab3-refund">退费学员</button>
-          <button data-sub="chart" onclick="switchSalesSubTab('chart')" id="salestab3-chart">销售图表</button>
         </div>
         <div class="toolbar" style="margin-left:auto">
           <select id="refundFilterGender" class="gender-filter" onchange="renderRefunds()"><option value="all">全部性别</option><option value="男">男</option><option value="女">女</option><option value="unset">未填写</option></select>
@@ -566,15 +570,16 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
         <tfoot id="refundTfoot"></tfoot>
       </table></div>
     </div>
-    <!-- 销售图表（独立子Tab，排在退费学员之后；不影响前三个列表排版） -->
-    <div class="card" id="sales-chart-card" style="display:none">
-      <h2>销售图表
-        <div class="subtabs">
-          <button data-sub="new" onclick="switchSalesSubTab('new')" id="salestab4-new">新招学员</button>
-          <button data-sub="renewal" onclick="switchSalesSubTab('renewal')" id="salestab4-renewal">在读续费</button>
-          <button data-sub="refund" onclick="switchSalesSubTab('refund')" id="salestab4-refund">退费学员</button>
-          <button class="active" data-sub="chart" onclick="switchSalesSubTab('chart')" id="salestab4-chart">销售图表</button>
-        </div>
+  </div>
+</div>
+
+<!-- ================================================================= -->
+<!-- Tab 2: 校区运营（原销售图表，独立大模块） -->
+<!-- ================================================================= -->
+<div class="section" id="sec-ops">
+  <div class="container">
+    <div class="card" id="ops-card">
+      <h2>校区运营
         <span style="margin-left:auto;font-size:12px;color:#64748b;font-weight:400" id="scHint">统计区间：3月–当前月</span>
       </h2>
       <div id="salesChartContent"></div>
@@ -583,7 +588,7 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
 </div>
 
 <!-- ================================================================= -->
-<!-- Tab 2: 客户管理 -->
+<!-- Tab 3: 客户管理 -->
 <!-- ================================================================= -->
 <div class="section" id="sec-customers">
   <div class="container">
@@ -1598,10 +1603,11 @@ function switchTab(tab) {
   _currentTab = tab;
   document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
   document.querySelectorAll('header .tabs button').forEach(b => b.classList.remove('active'));
-  const map = {customers:'sec-customers', trials:'sec-trials', reminders:'sec-reminders', sales:'sec-sales', revenue:'sec-revenue', split:'sec-split'};
-  const idx = {sales:0, customers:1, trials:2, reminders:3, revenue:4, split:5};
+  const map = {sales:'sec-sales', ops:'sec-ops', customers:'sec-customers', trials:'sec-trials', reminders:'sec-reminders', revenue:'sec-revenue', split:'sec-split'};
+  const idx = {sales:0, ops:1, customers:2, trials:3, reminders:4, revenue:5, split:6};
   document.getElementById(map[tab]).classList.add('active');
   document.querySelectorAll('header .tabs button')[idx[tab]].classList.add('active');
+  if (tab === 'ops') { renderSalesCharts(); }
   if (tab === 'customers') { renderCustomers(); updateCounts(); }
   if (tab === 'trials') { refreshTrialData().then(renderTrialCalendar); }
   if (tab === 'reminders') renderReminders();
@@ -1695,30 +1701,25 @@ function renderSalesLedger(ym) {
 
 function switchSalesSubTab(sub) {
   _salesSubTab = sub;
-  // 更新四个卡片中的子tab按钮状态（按 data-sub 匹配）
+  // 更新三个卡片中的子tab按钮状态（按 data-sub 匹配）
   document.querySelectorAll('#sec-sales .subtabs button').forEach(b => b.classList.toggle('active', b.dataset.sub === sub));
   document.getElementById('sales-new-card').style.display = sub === 'new' ? '' : 'none';
   document.getElementById('sales-renewal-card').style.display = sub === 'renewal' ? '' : 'none';
   document.getElementById('sales-refund-card').style.display = sub === 'refund' ? '' : 'none';
-  const chartCard = document.getElementById('sales-chart-card');
-  if (chartCard) chartCard.style.display = sub === 'chart' ? '' : 'none';
-  // 月度销售台账：卡片是固定定位面板，台账必须位于卡片内才可见。
-  // 切换时把台账移进当前激活卡片顶部（原来是h2），三个子tab下都常驻显示。
-  // 「销售图表」页保持独立，不显示台账。
+  // 月度销售台账：卡片是固定定位面板，台账必须位于当前激活卡片内才可见。
   const ledger = document.getElementById('salesLedger');
-  if (ledger) ledger.style.display = sub === 'chart' ? 'none' : '';
-  const targetCard = document.getElementById(sub === 'new' ? 'sales-new-card' : sub === 'renewal' ? 'sales-renewal-card' : sub === 'refund' ? 'sales-refund-card' : 'sales-chart-card');
+  if (ledger) ledger.style.display = '';
+  const targetCard = document.getElementById(sub === 'new' ? 'sales-new-card' : sub === 'renewal' ? 'sales-renewal-card' : 'sales-refund-card');
   if (ledger && targetCard && ledger.parentElement !== targetCard) {
     targetCard.insertBefore(ledger, targetCard.firstChild);
   }
   if (sub === 'new') { renderSales(); updateCounts(); }
   if (sub === 'renewal') renderRenewals();
   if (sub === 'refund') renderRefunds();
-  if (sub === 'chart') renderSalesCharts();
 }
 
 // ═══════════════════════════════════════
-// 销售图表（独立子Tab）：统计口径与「月度销售台账」「试听月历统计」完全一致
+// 校区运营（原销售图表，独立大模块）：统计口径与「月度销售台账」完全一致
 // ═══════════════════════════════════════
 // 销售图表当前查看年份（默认当前年；用年份选择器切换，整页随之刷新）
 let _scYear = REVENUE_YEAR;
@@ -1984,12 +1985,32 @@ async function renderSalesCharts() {
     '<span class="sc-year-hint">切换年份后，上方统计、月度明细表与下方图表整页同步刷新' + (emptyYear ? ' · 该年份暂无数据' : '') + '</span>' +
   '</div>';
   box.innerHTML = yearBar +
-    '<div class="sc-kpis">' + kpis.map(x => '<div class="sc-kpi" style="--accent:' + x.c + '"><div class="k">' + x.k + '</div><div class="v">' + x.v + '</div></div>').join('') + '</div>' +
-    '<div class="sc-section-title">' + _scYear + ' 年月度明细表</div>' +
-    _scTable(rows) +
-    '<div class="sc-chart-toolbar"><span>图表数值标注</span><button type="button" id="scToggleVals" class="sc-toggle" onclick="toggleSalesChartValues()">' + (_scShowValues ? '隐藏数值' : '显示数值') + '</button></div>' +
-    '<div class="sc-charts">' + _scBuildChartsHTML() + '</div>' +
-    '<div class="sc-note">口径说明：人数均按姓名去重（与新招/续费/退费月度台账一致）；试听上门 = 当月已预约场次中「已上门」或「已报名」的客户，报名 = 其中已报名客户；当面转化率 = 试听报名 ÷ 试听上门；「每月确收金额」与确收明细同源，按出勤课时 × 缴费批次 FIFO 课单价计算。金额单位为元，图表 Y 轴以万元显示。每个数据点已直接标注当月数值（金额以万为单位简写），可用上方按钮隐藏/显示；鼠标悬停数据点可看完整数值。</div>';
+    '<div class="sc-group">' +
+      '<div class="sc-group-title">运营数据</div>' +
+      '<div class="sc-kpis">' + kpis.map(x => '<div class="sc-kpi" style="--accent:' + x.c + '"><div class="k">' + x.k + '</div><div class="v">' + x.v + '</div></div>').join('') + '</div>' +
+      '<div class="sc-section-title">' + _scYear + ' 年月度明细表</div>' +
+      _scTable(rows) +
+    '</div>' +
+    '<div class="sc-group sc-charts-group">' +
+      '<div class="sc-group-title">运营图表</div>' +
+      '<div class="sc-chart-toolbar"><span>图表数值标注</span><button type="button" id="scToggleVals" class="sc-toggle" onclick="toggleSalesChartValues()">' + (_scShowValues ? '隐藏数值' : '显示数值') + '</button></div>' +
+      '<div class="sc-charts">' + _scBuildChartsHTML() + '</div>' +
+      '<div class="sc-note">口径说明：人数均按姓名去重（与新招/续费/退费月度台账一致）；试听上门 = 当月已预约场次中「已上门」或「已报名」的客户，报名 = 其中已报名客户；当面转化率 = 试听报名 ÷ 试听上门；「每月确收金额」与确收明细同源，按出勤课时 × 缴费批次 FIFO 课单价计算。金额单位为元，图表 Y 轴以万元显示。每个数据点已直接标注当月数值（金额以万为单位简写），可用上方按钮隐藏/显示；鼠标悬停数据点可看完整数值。</div>' +
+    '</div>';
+}
+
+// 校区运营：导出当前年份的月度明细表（与页面「运营数据」一致）
+function exportOpsData() {
+  const rows = buildSalesChartData(_scYear);
+  const money = n => Math.round(n * 10) / 10;
+  const headers = ['月份','新招人数','续费人数','退费人数','试听上门','试听报名','当面转化率','新招金额','续费金额','退费金额','净收入'];
+  const sum = k => rows.reduce((s, r) => s + r[k], 0);
+  const nv = sum('trialVisited'), sv = sum('trialSigned');
+  const body = rows.map(r => [r.label, r.newCount, r.renewCount, r.refundCount, r.trialVisited, r.trialSigned,
+    r.rate.toFixed(1) + '%', money(r.newCash), money(r.renCash), money(r.refCash), money(r.net)]);
+  body.push(['合计', sum('newCount'), sum('renewCount'), sum('refundCount'), nv, sv,
+    (nv ? (sv / nv * 100).toFixed(1) : '0.0') + '%', money(sum('newCash')), money(sum('renCash')), money(sum('refCash')), money(sum('net'))]);
+  exportCSV(headers, body, 'DK邻里校区运营_' + _scYear + '年_' + new Date().toISOString().substring(0, 10) + '.csv');
 }
 
 function updateCounts() {
@@ -5387,6 +5408,9 @@ function exportTab() {
   } else if (_currentTab === 'sales') {
     // 销售管理：提示用户使用Tab内的导出按钮
     showToast('请在销售管理Tab中点击对应的导出按钮', false);
+  } else if (_currentTab === 'ops') {
+    // 校区运营：导出当前年份的月度明细表
+    exportOpsData();
   } else if (_currentTab === 'revenue') {
     // 确收表：导出确认课时费收入
     exportRevenue();
