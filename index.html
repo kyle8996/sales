@@ -88,6 +88,11 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
 .sc-cost-table tr.tot td.sc-cost-fixed{background:#dbeafe;color:#1d4ed8;font-weight:800}
 .sc-cost-tip{font-size:10px;color:#94a3b8;font-weight:400;margin-left:8px}
 .sc-cost-err{font-size:11px;color:#dc2626;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:6px 10px;margin-bottom:8px}
+/* 校区运营 · 在读人数变化：年份为行、1–12 月为列，数字可直接编辑 */
+.sc-enroll-table{min-width:1040px;margin-bottom:10px}
+.sc-enroll-table thead th:first-child{background:#eef2ff;color:#4338ca}
+.sc-enroll-table tbody td:first-child{background:#f8fafc;font-weight:700;color:#1e293b}
+.sc-enroll-table .sc-cost-input{width:64px}
 /* 图表区：第一行 3 张（人数 / 营收 / 确收），后续自动换行 */
 .sc-charts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px}
 @media(max-width:1200px){.sc-charts{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -1109,6 +1114,7 @@ function _yearSelectHTML(selectId, onchange, current, years) {
 
 let _customers = [], _followups = [], _trialSchedule = [], _trialSessions = [], _classes = [], _renewals = [], _students = [], _attendance = [], _revenue_batches = [], _refunds = [], _referrals = [];
 let _monthlyCosts = [], _monthlyCostsLoaded = false, _monthlyCostsError = null;
+let _enrollCounts = [], _enrollCountsLoaded = false, _enrollCountsError = null;
 let _revenueRefreshTimer = null;
 let _trialLoaded = false;
 let _currentSubTab = 'trial';
@@ -1269,6 +1275,22 @@ async function ensureMonthlyCosts() {
     console.warn('ensureMonthlyCosts error:', _monthlyCostsError);
   }
   _monthlyCostsLoaded = true;
+}
+
+// 懒加载：校区运营「在读人数变化」（年份为行、1–12 月为列，可编辑，自动保存）
+async function ensureEnrollCounts() {
+  if (_enrollCountsLoaded) return;
+  try {
+    const res = await fetchAllRows(() => sb.from('enrollment_counts').select('*').order('year', {ascending: true}).order('month', {ascending: true}));
+    if (res.error) throw res.error;
+    _enrollCounts = res.data || [];
+    _enrollCountsError = null;
+  } catch (e) {
+    _enrollCounts = [];
+    _enrollCountsError = e && e.message ? e.message : '加载失败';
+    console.warn('ensureEnrollCounts error:', _enrollCountsError);
+  }
+  _enrollCountsLoaded = true;
 }
 
 // 强制重新拉取试听邀约数据（不受 _trialLoaded 短路影响），用于保存/删除后即时刷新
@@ -2201,12 +2223,66 @@ function _onCostInput(input) {
   _refreshRevenueChart();
 }
 
+// ═══════════════════════════════════════
+// 校区运营 · 在读人数变化（年份为行、1–12 月为列，数字可编辑，自动保存）
+// 固定跨年对照表：不随上方「统计年份」切换而变化
+// ═══════════════════════════════════════
+const ENROLL_YEARS = [2026, 2027];
+function _enrollValOf(year, month) {
+  const r = (_enrollCounts || []).find(x => Number(x.year) === Number(year) && Number(x.month) === Number(month));
+  return r ? (parseFloat(r.headcount) || 0) : 0;
+}
+function _enrollTable() {
+  let h = '<div class="sc-section-title">在读人数变化 <span class="sc-cost-tip">（数字可直接修改，改完自动保存；横轴 1–12 月，纵轴年份）</span></div>';
+  if (_enrollCountsError) {
+    h += '<div class="sc-cost-err">在读人数表尚未创建或加载失败：' + _enrollCountsError + '。请先在 Supabase SQL Editor 执行 create_enrollment_counts.sql；未建表前修改只在当前页面有效。</div>';
+  }
+  h += '<div class="sc-table-wrap"><table class="sc-table sc-enroll-table"><thead><tr><th>年份</th>';
+  for (let m = 1; m <= 12; m++) h += '<th>' + m + '月</th>';
+  h += '</tr></thead><tbody>';
+  ENROLL_YEARS.forEach(y => {
+    h += '<tr data-enroll-year="' + y + '"><td><b>' + y + ' 年</b></td>';
+    for (let m = 1; m <= 12; m++) {
+      h += '<td><input type="number" step="1" min="0" class="sc-cost-input" value="' + _enrollValOf(y, m) +
+        '" placeholder="0" data-enroll-month="' + m + '" onchange="saveEnrollCount(this)"></td>';
+    }
+    h += '</tr>';
+  });
+  return h + '</tbody></table></div>';
+}
+async function saveEnrollCount(input) {
+  const tr = input.closest('tr');
+  if (!tr) return;
+  const year = Number(tr.dataset.enrollYear), month = Number(input.dataset.enrollMonth);
+  if (!year || !month) return;
+  const raw = parseFloat(input.value);
+  const val = (Number.isFinite(raw) && raw >= 0) ? Math.round(raw * 100) / 100 : 0;
+  input.value = val;
+  let row = (_enrollCounts || []).find(r => Number(r.year) === year && Number(r.month) === month);
+  if (row) row.headcount = val;
+  else { row = { year, month, headcount: val }; _enrollCounts.push(row); }
+  if (_enrollCountsError) { showToast('在读人数表未创建，本次修改仅当前页面有效', false); return; }
+  const { error } = await sb.from('enrollment_counts').upsert(
+    { year, month, headcount: val, updated_at: new Date().toISOString() },
+    { onConflict: 'year,month' }
+  );
+  if (error) {
+    const msg = error.message || String(error);
+    showToast(/column|does not exist|schema cache|relation|table/i.test(msg)
+      ? '保存失败：数据库缺少在读人数表，请先在 Supabase SQL Editor 执行 create_enrollment_counts.sql'
+      : '保存失败：' + msg, false);
+    return;
+  }
+  showToast('已保存');
+}
+
 async function renderSalesCharts() {
   const box = document.getElementById('salesChartContent');
   if (!box) return;
   box.innerHTML = '<div style="padding:36px;text-align:center;color:#94a3b8">图表数据加载中…</div>';
   await ensureTrialData();
   await ensureMonthlyCosts();
+  await ensureEnrollCounts();
   const rows = buildSalesChartData(_scYear);
   // 确收金额复用「确收明细」同一套 FIFO 口径，按当前图表年份取月度合计
   const revData = buildRevenueData(_scYear);
@@ -2258,6 +2334,7 @@ async function renderSalesCharts() {
     '<div class="sc-group">' +
       '<div class="sc-group-title">运营数据</div>' +
       '<div class="sc-kpis">' + kpis.map(x => '<div class="sc-kpi" style="--accent:' + x.c + '"><div class="k">' + x.k + '</div><div class="v">' + x.v + '</div></div>').join('') + '</div>' +
+      _enrollTable() +
       '<div class="sc-section-title">' + _scYear + ' 年月度明细表</div>' +
       _scTable(rows) +
       _costTable(_scYear) +
