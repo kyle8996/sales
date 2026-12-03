@@ -1976,7 +1976,7 @@ function _scLinePanel(title, series, opt) {
   }
   svg += '</svg>';
   const legend = series.map(s => '<span><i class="sc-dot" style="background:' + s.color + '"></i>' + s.name + '</span>').join('');
-  return '<div class="sc-panel"><h3>' + title + '</h3>' + svg + '<div class="sc-legend">' + legend + '</div></div>';
+  return '<div class="sc-panel"' + (opt.panelId ? ' id="' + opt.panelId + '"' : '') + '><h3>' + title + '</h3>' + svg + '<div class="sc-legend">' + legend + '</div></div>';
 }
 // 分组柱状图（用于「销售人数趋势」：每个月新招/续费/退费三根柱并排）
 function _scBarPanel(title, series, opt) {
@@ -2232,6 +2232,45 @@ function _enrollValOf(year, month) {
   const r = (_enrollCounts || []).find(x => Number(x.year) === Number(year) && Number(x.month) === Number(month));
   return r ? (parseFloat(r.headcount) || 0) : 0;
 }
+// 「在读人数波动」图：跟随上方统计年份；2026 年 2 月才有首批学员 → 从 2 月起，2027 年起为完整自然年 → 从 1 月起
+function _enrollMonths(year) {
+  const now = new Date();
+  const end = (now.getFullYear() === Number(year)) ? now.getMonth() + 1 : 12;
+  const start = _openingStartMonth(year, 2);
+  const out = [];
+  for (let m = start; m <= Math.max(start, end); m++) out.push(m);
+  return out;
+}
+function _enrollSeries() {
+  const months = _enrollMonths(_scYear);
+  return [{
+    name: '在读人数', color: '#8b5cf6',
+    data: months.map(m => _enrollValOf(_scYear, m)),
+    labels: months.map(m => m + '月')
+  }];
+}
+// 只替换「在读人数波动」这一张图，不重建整页、不打断正在编辑的输入框
+function _refreshEnrollChart() {
+  const panel = document.getElementById('scPanelEnroll');
+  if (!panel) return;
+  const spec = (_scChartSpecs || []).find(s => s.id === 'enroll');
+  if (!spec) return;
+  spec.series = _enrollSeries();
+  panel.outerHTML = _scLinePanel(spec.title, spec.series, spec.opt);
+}
+// 边输入边更新图表（写库仍由 onchange 的 saveEnrollCount 负责）
+function _onEnrollInput(input) {
+  const tr = input.closest('tr');
+  if (!tr) return;
+  const year = Number(tr.dataset.enrollYear), month = Number(input.dataset.enrollMonth);
+  if (!year || !month) return;
+  const raw = parseFloat(input.value);
+  const val = (Number.isFinite(raw) && raw >= 0) ? Math.round(raw * 100) / 100 : 0;
+  let row = (_enrollCounts || []).find(r => Number(r.year) === year && Number(r.month) === month);
+  if (row) row.headcount = val;
+  else { row = { year: year, month: month, headcount: val }; _enrollCounts.push(row); }
+  _refreshEnrollChart();
+}
 function _enrollTable() {
   let h = '<div class="sc-section-title">在读人数变化 <span class="sc-cost-tip">（数字可直接修改，改完自动保存；横轴 1–12 月，纵轴年份）</span></div>';
   if (_enrollCountsError) {
@@ -2244,7 +2283,7 @@ function _enrollTable() {
     h += '<tr data-enroll-year="' + y + '"><td><b>' + y + ' 年</b></td>';
     for (let m = 1; m <= 12; m++) {
       h += '<td><input type="number" step="1" min="0" class="sc-cost-input" value="' + _enrollValOf(y, m) +
-        '" placeholder="0" data-enroll-month="' + m + '" onchange="saveEnrollCount(this)"></td>';
+        '" placeholder="0" data-enroll-month="' + m + '" oninput="_onEnrollInput(this)" onchange="saveEnrollCount(this)"></td>';
     }
     h += '</tr>';
   });
@@ -2261,6 +2300,7 @@ async function saveEnrollCount(input) {
   let row = (_enrollCounts || []).find(r => Number(r.year) === year && Number(r.month) === month);
   if (row) row.headcount = val;
   else { row = { year, month, headcount: val }; _enrollCounts.push(row); }
+  _refreshEnrollChart();
   if (_enrollCountsError) { showToast('在读人数表未创建，本次修改仅当前页面有效', false); return; }
   const { error } = await sb.from('enrollment_counts').upsert(
     { year, month, headcount: val, updated_at: new Date().toISOString() },
@@ -2318,7 +2358,8 @@ async function renderSalesCharts() {
     { title: '营收趋势（新招 / 续费 / 退费金额）', type: 'bar', series: series([['新招金额','#3b82f6','newCash'],['续费金额','#8b5cf6','renCash'],['退费金额','#f43f5e','refCash']]), opt: moneyChartOpt },
     { title: '每月确收 / 成本 / 利润', type: 'profit', id: 'revenue', series: _revenueSeries(), opt: Object.assign({}, moneyChartOpt, { panelId: 'scPanelRevenue' }) },
     { title: '试听上门与报名', series: series([['试听上门','#06b6d4','trialVisited'],['试听报名','#22c55e','trialSigned']]), opt: {} },
-    { title: '当面转化率（%）', series: series([['当面转化率','#ea580c','rate']]), opt: { fmtY: v => v.toFixed(0) + '%', fmtVal: v => v.toFixed(1) + '%' } }
+    { title: '当面转化率（%）', series: series([['当面转化率','#ea580c','rate']]), opt: { fmtY: v => v.toFixed(0) + '%', fmtVal: v => v.toFixed(1) + '%' } },
+    { title: '在读人数波动', id: 'enroll', series: _enrollSeries(), opt: { panelId: 'scPanelEnroll', fmtVal: v => Math.round(v) + ' 人', fmtLabel: v => String(Math.round(v)) } }
   ];
   const years = _scAvailableYears();
   const revTotal = revData.months.reduce((s, m) => s + (revData.monthlyTotals[m] || 0), 0);
@@ -2343,7 +2384,7 @@ async function renderSalesCharts() {
       '<div class="sc-group-title">运营图表</div>' +
       '<div class="sc-chart-toolbar"><span>图表数值标注</span><button type="button" id="scToggleVals" class="sc-toggle" onclick="toggleSalesChartValues()">' + (_scShowValues ? '隐藏数值' : '显示数值') + '</button></div>' +
       '<div class="sc-charts">' + _scBuildChartsHTML() + '</div>' +
-      '<div class="sc-note">口径说明：人数均按姓名去重（与新招/续费/退费月度台账一致）；试听上门 = 当月已预约场次中「已上门」或「已报名」的客户，报名 = 其中已报名客户；当面转化率 = 试听报名 ÷ 试听上门；「每月确收 / 成本 / 利润」中确收金额与确收明细同源（出勤课时 × 缴费批次 FIFO 课单价），成本支出取上方「月底成本明细」同月全部成本项之和，修改成本数字后本图实时刷新，利润 = 确收金额 − 成本支出，亏损显示为负值并向下画柱。金额单位为元，图表 Y 轴以万元显示。每个数据点已直接标注当月数值（金额以万为单位简写），可用上方按钮隐藏/显示；鼠标悬停数据点可看完整数值。</div>' +
+      '<div class="sc-note">口径说明：人数均按姓名去重（与新招/续费/退费月度台账一致）；试听上门 = 当月已预约场次中「已上门」或「已报名」的客户，报名 = 其中已报名客户；当面转化率 = 试听报名 ÷ 试听上门；「每月确收 / 成本 / 利润」中确收金额与确收明细同源（出勤课时 × 缴费批次 FIFO 课单价），成本支出取上方「月底成本明细」同月全部成本项之和，修改成本数字后本图实时刷新，利润 = 确收金额 − 成本支出，亏损显示为负值并向下画柱。金额单位为元，图表 Y 轴以万元显示。「在读人数波动」跟随上方统计年份（2026 年从 2 月起、2027 年起从 1 月起），数值取「在读人数变化」表对应年份所填数字，修改表格数字时本图即时刷新。每个数据点已直接标注当月数值（金额以万为单位简写），可用上方按钮隐藏/显示；鼠标悬停数据点可看完整数值。</div>' +
     '</div>';
 }
 
