@@ -2036,7 +2036,7 @@ function _scBarPanel(title, series, opt) {
   return '<div class="sc-panel"><h3>' + title + '</h3>' + svg + '<div class="sc-legend">' + legend + '</div></div>';
 }
 function _scMoney1(n) {
-  return '¥' + Number(_fmt1(n)).toLocaleString('zh-CN', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  return Number(_fmt1(n)).toLocaleString('zh-CN', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 }
 function _scTable(rows) {
   const money = n => '¥' + Math.round(n).toLocaleString('zh-CN');
