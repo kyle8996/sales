@@ -1827,7 +1827,71 @@ function _scNiceMax(max) {
 let _scShowValues = true;
 let _scChartSpecs = [];
 function _scBuildChartsHTML() {
-  return _scChartSpecs.map(sp => (sp.type === 'bar' ? _scBarPanel : _scLinePanel)(sp.title, sp.series, sp.opt)).join('');
+  return _scChartSpecs.map(sp => (sp.type === 'bar' ? _scBarPanel : sp.type === 'profit' ? _scProfitPanel : _scLinePanel)(sp.title, sp.series, sp.opt)).join('');
+}
+// 「每月确收 / 成本 / 利润」专用分组柱状图：支持负值（亏损）从零线向下画柱；其余图表保持原逻辑不变
+function _scProfitPanel(title, series, opt) {
+  opt = opt || {};
+  const W = 640, H = 230, L = 48, R = 10, T = 14, B = 30;
+  const iw = W - L - R, ih = H - T - B;
+  const n = series[0].data.length;
+  let top = 0, bottom = 0;
+  series.forEach(s => s.data.forEach(v => { if (v > top) top = v; if (v < bottom) bottom = v; }));
+  const max = _scNiceMax(top);
+  const min = bottom < 0 ? -_scNiceMax(-bottom) : 0;
+  const span = max - min || 1;
+  const y = v => T + ih - ((v - min) / span) * ih;
+  const y0 = y(0);
+  const fy = opt.fmtY || (v => String(Math.round(v)));
+  const fmtVal = opt.fmtVal || (v => String(Math.round(v)));
+  const fmtLabel = opt.fmtLabel || fmtVal;
+  const groupW = iw / n, barCount = series.length;
+  const barW = Math.max(9, Math.min(20, (groupW - 22) / barCount - 4));
+  const gap = 4;
+  const barsW = barCount * barW + (barCount - 1) * gap;
+  let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block" preserveAspectRatio="xMidYMid meet">';
+  for (let g = 0; g <= 4; g++) {
+    const v = min + span * g / 4, gy = y(v);
+    svg += '<line x1="' + L + '" y1="' + gy + '" x2="' + (W - R) + '" y2="' + gy + '" stroke="#e8eef4" stroke-width="1"/>';
+    svg += '<text x="' + (L - 8) + '" y="' + (gy + 4) + '" text-anchor="end" font-size="14" fill="#94a3b8">' + fy(v) + '</text>';
+  }
+  if (min < 0) svg += '<line x1="' + L + '" y1="' + y0 + '" x2="' + (W - R) + '" y2="' + y0 + '" stroke="#94a3b8" stroke-width="1.2"/>';
+  series[0].labels.forEach((lb, i) => {
+    svg += '<text x="' + (L + groupW * (i + 0.5)) + '" y="' + (H - 10) + '" text-anchor="middle" font-size="14" fill="#64748b">' + lb + '</text>';
+  });
+  const labelSlots = [];
+  series.forEach((s, si) => {
+    s.data.forEach((v, i) => {
+      const gx = L + groupW * i + (groupW - barsW) / 2;
+      const bx = gx + si * (barW + gap);
+      const yv = y(v);
+      const by = Math.min(yv, y0);
+      const h = Math.max(Math.abs(yv - y0), v !== 0 ? 2 : 0);
+      svg += '<rect x="' + bx + '" y="' + by + '" width="' + barW + '" height="' + h + '" rx="3" fill="' + s.color + '" fill-opacity="0.88"><title>' + s.labels[i] + ' · ' + s.name + '：' + fmtVal(v) + '</title></rect>';
+      if (_scShowValues) {
+        const cx = bx + barW / 2;
+        let ly;
+        if (v < 0) {
+          // 亏损柱向下：数值标在柱底下方，且不压住月份标签
+          ly = Math.min(by + h + 14, H - 24);
+          labelSlots.push({ i: i, x: cx, y: ly });
+        } else {
+          ly = by - 8;
+          for (let k = 0; k < 4; k++) {
+            const clash = labelSlots.some(p => p.i === i && Math.abs(p.x - cx) < 36 && Math.abs(p.y - ly) < 15);
+            if (!clash) break;
+            ly -= 16;
+          }
+          ly = Math.max(T + 10, ly);
+          labelSlots.push({ i: i, x: cx, y: ly });
+        }
+        svg += '<text x="' + cx + '" y="' + ly + '" text-anchor="middle" font-size="14" font-weight="700" class="sc-val" fill="' + s.color + '">' + fmtLabel(v) + '</text>';
+      }
+    });
+  });
+  svg += '</svg>';
+  const legend = series.map(s => '<span><i class="sc-dot" style="background:' + s.color + '"></i>' + s.name + '</span>').join('');
+  return '<div class="sc-panel"' + (opt.panelId ? ' id="' + opt.panelId + '"' : '') + '><h3>' + title + '</h3>' + svg + '<div class="sc-legend">' + legend + '</div></div>';
 }
 function toggleSalesChartValues() {
   _scShowValues = !_scShowValues;
@@ -2000,7 +2064,7 @@ function _costTable(year) {
     const rowTotal = COST_FIELDS.reduce((s, f) => s + vals[f[0]], 0);
     grand += rowTotal;
     h += '<tr data-cost-year="' + year + '" data-cost-month="' + m + '"><td><b>' + m + '月</b></td>' +
-      COST_FIELDS.map(f => '<td><input type="number" step="0.01" min="0" class="sc-cost-input" value="' + (vals[f[0]] || 0) + '" placeholder="0" data-field="' + f[0] + '" onchange="saveMonthlyCost(this)"></td>').join('') +
+      COST_FIELDS.map(f => '<td><input type="number" step="0.01" min="0" class="sc-cost-input" value="' + (vals[f[0]] || 0) + '" placeholder="0" data-field="' + f[0] + '" oninput="_onCostInput(this)" onchange="saveMonthlyCost(this)"></td>').join('') +
       '<td class="sc-cost-total">' + (rowTotal ? rowTotal.toFixed(2) : '0') + '</td></tr>';
   });
   h += '<tr class="tot"><td>合计</td>' +
@@ -2046,6 +2110,7 @@ async function saveMonthlyCost(input) {
   if (row) row[field] = val;
   else { row = { year, month }; row[field] = val; _monthlyCosts.push(row); }
   _refreshCostTotals(tr);
+  _refreshRevenueChart();
   if (_monthlyCostsError) { showToast('成本表未创建，本次修改仅当前页面有效', false); return; }
   const { error } = await sb.from('monthly_costs').upsert(
     { year, month, [field]: val, updated_at: new Date().toISOString() },
@@ -2061,6 +2126,51 @@ async function saveMonthlyCost(input) {
   showToast('已保存');
 }
 
+// ═══════════════════════════════════════
+// 月底成本明细 ↔ 「每月确收 / 成本 / 利润」图表实时联动
+// ═══════════════════════════════════════
+// 当前图表年份的逐月确收金额缓存（buildRevenueData 较重，避免每次按键都重算）
+let _scRevMonths = [], _scRevValues = [];
+// 某月成本合计 = 月底成本明细全部成本项之和
+function _costTotalOf(year, month) {
+  const row = (_monthlyCosts || []).find(r => Number(r.year) === Number(year) && Number(r.month) === Number(month));
+  if (!row) return 0;
+  return COST_FIELDS.reduce((s, f) => s + (parseFloat(row[f[0]]) || 0), 0);
+}
+function _revenueSeries() {
+  const labels = _scRevMonths.map(m => m + '月');
+  const cost = _scRevMonths.map(m => _costTotalOf(_scYear, m));
+  const profit = _scRevMonths.map((m, i) => Math.round((_scRevValues[i] - cost[i]) * 100) / 100);
+  return [
+    { name: '确收金额', color: '#f59e0b', data: _scRevValues.slice(), labels: labels },
+    { name: '成本支出', color: '#f43f5e', data: cost, labels: labels },
+    { name: '利润', color: '#22c55e', data: profit, labels: labels }
+  ];
+}
+// 只替换这一张图的 DOM，不重建整页，避免打断成本表里正在编辑的输入框
+function _refreshRevenueChart() {
+  const panel = document.getElementById('scPanelRevenue');
+  if (!panel) return;
+  const spec = (_scChartSpecs || []).find(s => s.id === 'revenue');
+  if (!spec) return;
+  spec.series = _revenueSeries();
+  panel.outerHTML = _scProfitPanel(spec.title, spec.series, spec.opt);
+}
+// 边输入边更新：内存数据 + 表格合计 + 图表（写库仍由 onchange 的 saveMonthlyCost 负责）
+function _onCostInput(input) {
+  const tr = input.closest('tr');
+  if (!tr) return;
+  const year = Number(tr.dataset.costYear), month = Number(tr.dataset.costMonth), field = input.dataset.field;
+  if (!year || !month || !field) return;
+  const raw = parseFloat(input.value);
+  const val = (Number.isFinite(raw) && raw >= 0) ? Math.round(raw * 100) / 100 : 0;
+  let row = (_monthlyCosts || []).find(r => Number(r.year) === year && Number(r.month) === month);
+  if (row) row[field] = val;
+  else { row = { year: year, month: month }; row[field] = val; _monthlyCosts.push(row); }
+  _refreshCostTotals(tr);
+  _refreshRevenueChart();
+}
+
 async function renderSalesCharts() {
   const box = document.getElementById('salesChartContent');
   if (!box) return;
@@ -2070,6 +2180,8 @@ async function renderSalesCharts() {
   const rows = buildSalesChartData(_scYear);
   // 确收金额复用「确收明细」同一套 FIFO 口径，按当前图表年份取月度合计
   const revData = buildRevenueData(_scYear);
+  _scRevMonths = revData.months.slice();
+  _scRevValues = _scRevMonths.map(m => revData.monthlyTotals[m] || 0);
   const _scHint = document.getElementById('scHint');
   if (_scHint) {
     const sm = _openingStartMonth(_scYear, 3);
@@ -2088,19 +2200,17 @@ async function renderSalesCharts() {
     { k: '净收入合计', v: '¥' + Math.round(sum('net')).toLocaleString('zh-CN'), c: '#22c55e' },
   ];
   const series = (defs) => defs.map(d => ({ name: d[0], color: d[1], data: rows.map(r => r[d[2]]), labels: labels }));
-  const moneyFmt = v => '¥' + Math.round(v).toLocaleString('zh-CN');
-  // 图上标注用紧凑格式，避免金额过长压到一起
-  const moneyLabel = v => v >= 10000 ? (v / 10000).toFixed(1) + '万' : String(Math.round(v));
-  const moneyChartOpt = { fmtY: v => '¥' + Math.round(v / 10000) + '万', fmtVal: moneyFmt, fmtLabel: moneyLabel };
-  const revSeries = [{
-    name: '确收金额', color: '#f59e0b',
-    data: revData.months.map(m => revData.monthlyTotals[m] || 0),
-    labels: revData.months.map(m => m + '月')
-  }];
+  const moneyFmt = v => (v < 0 ? '-¥' : '¥') + Math.abs(Math.round(v)).toLocaleString('zh-CN');
+  // 图上标注用紧凑格式，避免金额过长压到一起（亏损为负数，带负号显示）
+  const moneyLabel = v => {
+    const a = Math.abs(v);
+    return (v < 0 ? '-' : '') + (a >= 10000 ? (a / 10000).toFixed(1) + '万' : String(Math.round(a)));
+  };
+  const moneyChartOpt = { fmtY: v => (v < 0 ? '-¥' : '¥') + Math.abs(Math.round(v / 10000)) + '万', fmtVal: moneyFmt, fmtLabel: moneyLabel };
   _scChartSpecs = [
     { title: '销售人数趋势（新招 / 续费 / 退费）', type: 'bar', series: series([['新招人数','#3b82f6','newCount'],['续费人数','#8b5cf6','renewCount'],['退费人数','#f43f5e','refundCount']]), opt: {} },
     { title: '营收趋势（新招 / 续费 / 退费金额）', type: 'bar', series: series([['新招金额','#3b82f6','newCash'],['续费金额','#8b5cf6','renCash'],['退费金额','#f43f5e','refCash']]), opt: moneyChartOpt },
-    { title: '每月确收金额（出勤 FIFO）', type: 'bar', series: revSeries, opt: moneyChartOpt },
+    { title: '每月确收 / 成本 / 利润', type: 'profit', id: 'revenue', series: _revenueSeries(), opt: Object.assign({}, moneyChartOpt, { panelId: 'scPanelRevenue' }) },
     { title: '试听上门与报名', series: series([['试听上门','#06b6d4','trialVisited'],['试听报名','#22c55e','trialSigned']]), opt: {} },
     { title: '当面转化率（%）', series: series([['当面转化率','#ea580c','rate']]), opt: { fmtY: v => v.toFixed(0) + '%', fmtVal: v => v.toFixed(1) + '%' } }
   ];
@@ -2126,7 +2236,7 @@ async function renderSalesCharts() {
       '<div class="sc-group-title">运营图表</div>' +
       '<div class="sc-chart-toolbar"><span>图表数值标注</span><button type="button" id="scToggleVals" class="sc-toggle" onclick="toggleSalesChartValues()">' + (_scShowValues ? '隐藏数值' : '显示数值') + '</button></div>' +
       '<div class="sc-charts">' + _scBuildChartsHTML() + '</div>' +
-      '<div class="sc-note">口径说明：人数均按姓名去重（与新招/续费/退费月度台账一致）；试听上门 = 当月已预约场次中「已上门」或「已报名」的客户，报名 = 其中已报名客户；当面转化率 = 试听报名 ÷ 试听上门；「每月确收金额」与确收明细同源，按出勤课时 × 缴费批次 FIFO 课单价计算。金额单位为元，图表 Y 轴以万元显示。每个数据点已直接标注当月数值（金额以万为单位简写），可用上方按钮隐藏/显示；鼠标悬停数据点可看完整数值。</div>' +
+      '<div class="sc-note">口径说明：人数均按姓名去重（与新招/续费/退费月度台账一致）；试听上门 = 当月已预约场次中「已上门」或「已报名」的客户，报名 = 其中已报名客户；当面转化率 = 试听报名 ÷ 试听上门；「每月确收 / 成本 / 利润」中确收金额与确收明细同源（出勤课时 × 缴费批次 FIFO 课单价），成本支出取上方「月底成本明细」同月全部成本项之和，修改成本数字后本图实时刷新，利润 = 确收金额 − 成本支出，亏损显示为负值并向下画柱。金额单位为元，图表 Y 轴以万元显示。每个数据点已直接标注当月数值（金额以万为单位简写），可用上方按钮隐藏/显示；鼠标悬停数据点可看完整数值。</div>' +
     '</div>';
 }
 
