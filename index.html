@@ -76,12 +76,14 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
 .sc-table tbody tr:nth-child(even){background:#fbfdff}
 .sc-table tbody tr:hover{background:#f1f5f9}
 .sc-table .tot{background:#fff7ed!important;font-weight:700;color:#ea580c}
-/* 月底成本明细：可直接编辑的数字格 */
+/* 月度成本明细：可直接编辑的数字格 */
 .sc-cost-table{min-width:1520px}
 .sc-cost-input{width:88px;padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:11px;text-align:center;background:#fff;color:#1e293b;-moz-appearance:textfield;appearance:textfield}
 .sc-cost-input::-webkit-outer-spin-button,.sc-cost-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .sc-cost-input:focus{outline:none;border-color:#1d4ed8;box-shadow:0 0 0 2px #dbeafe}
 .sc-cost-total,.sc-cost-grand{font-weight:700;color:#ea580c}
+.sc-cost-profit{font-weight:700;color:#059669}
+.sc-cost-profit.negative{color:#dc2626}
 /* 「固定支出」中间小计列：蓝色系与橙色总合计区分，左右加竖线划出前六项分组 */
 .sc-cost-table th.sc-cost-fixed-col{background:#dbeafe;color:#1d4ed8;font-weight:700;border-left:2px solid #93c5fd;border-right:2px solid #93c5fd}
 .sc-cost-table td.sc-cost-fixed{background:#eff6ff;color:#1d4ed8;font-weight:700;border-left:2px solid #93c5fd;border-right:2px solid #93c5fd}
@@ -1261,7 +1263,7 @@ async function ensureTrialData() {
   } catch(e) { console.warn('ensureTrialData error:', e.message); }
 }
 
-// 懒加载：校区运营「月底成本明细」（表不存在时只提示，不影响其它功能）
+// 懒加载：校区运营「月度成本明细」（表不存在时只提示，不影响其它功能）
 async function ensureMonthlyCosts() {
   if (_monthlyCostsLoaded) return;
   try {
@@ -2049,7 +2051,7 @@ function _scTable(rows) {
 }
 
 // ═══════════════════════════════════════
-// 校区运营 · 月底成本明细（11 项成本 + 合计，按月份可编辑，自动保存）
+// 校区运营 · 月度成本明细（11 项成本 + 合计 + 净利润，按月份可编辑，自动保存）
 // ═══════════════════════════════════════
 const COST_FIELDS = [
   ['rent', '房租'],
@@ -2075,6 +2077,16 @@ function _costInputCell(f, vals) {
 function _costRowOf(year, month) {
   return (_monthlyCosts || []).find(r => Number(r.year) === Number(year) && Number(r.month) === Number(month)) || {};
 }
+// 统一四舍五入到 1 位小数，避免 toFixed 受二进制浮点影响
+function _fmt1(n) {
+  return (Math.round((Number(n) + 1e-8) * 10) / 10).toFixed(1);
+}
+// 当月确收金额复用运营图表的 FIFO 口径缓存（渲染前已按年份初始化）
+function _revenueOf(year, month) {
+  if (Number(_scYear) !== Number(year)) return 0;
+  const i = _scRevMonths.indexOf(Number(month));
+  return i >= 0 ? (Number(_scRevValues[i]) || 0) : 0;
+}
 function _costTable(year) {
   const months = [];
   const start = _openingStartMonth(year, 3);
@@ -2084,15 +2096,15 @@ function _costTable(year) {
 
   const fieldTotals = {};
   COST_FIELDS.forEach(f => fieldTotals[f[0]] = 0);
-  let grand = 0;
-  let h = '<div class="sc-section-title">月底成本明细 <span class="sc-cost-tip">（数字可直接修改，改完自动保存；今年从 3 月起，2027 年起从 1 月起）</span></div>';
+  let grand = 0, profitGrand = 0;
+  let h = '<div class="sc-section-title">月度成本明细 <span class="sc-cost-tip">（数字可直接修改，改完自动保存；净利润 = 当月确收金额 - 成本合计；今年从 3 月起，2027 年起从 1 月起）</span></div>';
   if (_monthlyCostsError) {
     h += '<div class="sc-cost-err">成本表尚未创建或加载失败：' + _monthlyCostsError + '。请先在 Supabase SQL Editor 执行 create_monthly_costs.sql；未建表前修改只在当前页面有效。</div>';
   }
   h += '<div class="sc-table-wrap"><table class="sc-table sc-cost-table"><thead><tr><th>月份</th>' +
     FIXED_COST_FIELDS.map(f => '<th>' + f[1] + '</th>').join('') +
     '<th class="sc-cost-fixed-col">固定支出</th>' +
-    REST_COST_FIELDS.map(f => '<th>' + f[1] + '</th>').join('') + '<th>合计</th></tr></thead><tbody>';
+    REST_COST_FIELDS.map(f => '<th>' + f[1] + '</th>').join('') + '<th>合计</th><th>净利润</th></tr></thead><tbody>';
   months.forEach(m => {
     const row = _costRowOf(year, m);
     const vals = {};
@@ -2100,18 +2112,23 @@ function _costTable(year) {
     const rowTotal = COST_FIELDS.reduce((s, f) => s + vals[f[0]], 0);
     const fixedTotal = FIXED_COST_FIELDS.reduce((s, f) => s + vals[f[0]], 0);
     grand += rowTotal;
+    const revenue = _revenueOf(year, m);
+    const profit = revenue - rowTotal;
+    profitGrand += profit;
     h += '<tr data-cost-year="' + year + '" data-cost-month="' + m + '"><td><b>' + m + '月</b></td>' +
       FIXED_COST_FIELDS.map(f => _costInputCell(f, vals)).join('') +
-      '<td class="sc-cost-fixed" data-cost-fixed-row>' + (fixedTotal ? fixedTotal.toFixed(2) : '0') + '</td>' +
+      '<td class="sc-cost-fixed" data-cost-fixed-row>' + _fmt1(fixedTotal) + '</td>' +
       REST_COST_FIELDS.map(f => _costInputCell(f, vals)).join('') +
-      '<td class="sc-cost-total">' + (rowTotal ? rowTotal.toFixed(2) : '0') + '</td></tr>';
+      '<td class="sc-cost-total">' + _fmt1(rowTotal) + '</td>' +
+      '<td class="sc-cost-profit' + (profit < 0 ? ' negative' : '') + '" data-cost-profit-row>' + _fmt1(profit) + '</td></tr>';
   });
   const fixedGrand = FIXED_COST_FIELDS.reduce((s, f) => s + fieldTotals[f[0]], 0);
   h += '<tr class="tot"><td>合计</td>' +
     FIXED_COST_FIELDS.map(f => '<td data-cost-foot="' + f[0] + '">' + (fieldTotals[f[0]] ? fieldTotals[f[0]].toFixed(2) : '0') + '</td>').join('') +
-    '<td class="sc-cost-fixed" data-cost-fixed-foot>' + (fixedGrand ? fixedGrand.toFixed(2) : '0') + '</td>' +
+    '<td class="sc-cost-fixed" data-cost-fixed-foot>' + _fmt1(fixedGrand) + '</td>' +
     REST_COST_FIELDS.map(f => '<td data-cost-foot="' + f[0] + '">' + (fieldTotals[f[0]] ? fieldTotals[f[0]].toFixed(2) : '0') + '</td>').join('') +
-    '<td class="sc-cost-grand">' + (grand ? grand.toFixed(2) : '0') + '</td></tr>';
+    '<td class="sc-cost-grand">' + _fmt1(grand) + '</td>' +
+    '<td class="sc-cost-profit' + (profitGrand < 0 ? ' negative' : '') + '" data-cost-profit-foot>' + _fmt1(profitGrand) + '</td></tr>';
   return h + '</tbody></table></div>';
 }
 function _refreshCostTotals(tr) {
@@ -2127,13 +2144,20 @@ function _refreshCostTotals(tr) {
       if (FIXED_COST_SET.has(inp.dataset.field)) fixed += v;
     });
     const cell = r.querySelector('.sc-cost-total');
-    if (cell) cell.textContent = sum ? sum.toFixed(2) : '0';
+    if (cell) cell.textContent = _fmt1(sum);
     const fcell = r.querySelector('[data-cost-fixed-row]');
-    if (fcell) fcell.textContent = fixed ? fixed.toFixed(2) : '0';
+    if (fcell) fcell.textContent = _fmt1(fixed);
+    const year = Number(r.dataset.costYear), month = Number(r.dataset.costMonth);
+    const profit = _revenueOf(year, month) - sum;
+    const pcell = r.querySelector('[data-cost-profit-row]');
+    if (pcell) {
+      pcell.textContent = _fmt1(profit);
+      pcell.classList.toggle('negative', profit < 0);
+    }
   });
   if (!foot) return;
   // 底部合计按 data-cost-foot 定位字段，不再依赖列索引，插入「固定支出」列也不会错位
-  let grand = 0, fixedGrand = 0;
+  let grand = 0, fixedGrand = 0, profitGrand = 0;
   COST_FIELDS.forEach(f => {
     let sum = 0;
     rows.forEach(r => {
@@ -2141,14 +2165,23 @@ function _refreshCostTotals(tr) {
       sum += inp ? (parseFloat(inp.value) || 0) : 0;
     });
     grand += sum;
+    profitGrand -= sum;
     if (FIXED_COST_SET.has(f[0])) fixedGrand += sum;
     const cell = foot.querySelector('[data-cost-foot="' + f[0] + '"]');
     if (cell) cell.textContent = sum ? sum.toFixed(2) : '0';
   });
   const ff = foot.querySelector('[data-cost-fixed-foot]');
-  if (ff) ff.textContent = fixedGrand ? fixedGrand.toFixed(2) : '0';
+  if (ff) ff.textContent = _fmt1(fixedGrand);
   const g = foot.querySelector('.sc-cost-grand');
-  if (g) g.textContent = grand ? grand.toFixed(2) : '0';
+  if (g) g.textContent = _fmt1(grand);
+  rows.forEach(r => {
+    profitGrand += _revenueOf(Number(r.dataset.costYear), Number(r.dataset.costMonth));
+  });
+  const pf = foot.querySelector('[data-cost-profit-foot]');
+  if (pf) {
+    pf.textContent = _fmt1(profitGrand);
+    pf.classList.toggle('negative', profitGrand < 0);
+  }
 }
 async function saveMonthlyCost(input) {
   const tr = input.closest('tr');
@@ -2179,11 +2212,11 @@ async function saveMonthlyCost(input) {
 }
 
 // ═══════════════════════════════════════
-// 月底成本明细 ↔ 「每月确收 / 成本 / 利润」图表实时联动
+// 月度成本明细 ↔ 「每月确收 / 成本 / 利润」图表实时联动
 // ═══════════════════════════════════════
 // 当前图表年份的逐月确收金额缓存（buildRevenueData 较重，避免每次按键都重算）
 let _scRevMonths = [], _scRevValues = [];
-// 某月成本合计 = 月底成本明细全部成本项之和
+// 某月成本合计 = 月度成本明细全部成本项之和
 function _costTotalOf(year, month) {
   const row = (_monthlyCosts || []).find(r => Number(r.year) === Number(year) && Number(r.month) === Number(month));
   if (!row) return 0;
