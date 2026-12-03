@@ -2097,12 +2097,17 @@ function _revenueOf(year, month) {
 function _costProfitRate(profit, revenue) {
   return revenue ? (profit / revenue * 100) : 0;
 }
-function _costTable(year) {
+// 成本表月份区间：页面渲染与导出共用，避免两处口径不一致
+function _costMonths(year) {
   const months = [];
   const start = _openingStartMonth(year, 3);
   const now = new Date();
-  const end = (now.getFullYear() === year) ? now.getMonth() + 1 : 12;
+  const end = (now.getFullYear() === Number(year)) ? now.getMonth() + 1 : 12;
   for (let m = start; m <= Math.max(start, end); m++) months.push(m);
+  return months;
+}
+function _costTable(year) {
+  const months = _costMonths(year);
 
   const fieldTotals = {};
   COST_FIELDS.forEach(f => fieldTotals[f[0]] = 0);
@@ -2456,18 +2461,64 @@ async function renderSalesCharts() {
     '</div>';
 }
 
-// 校区运营：导出当前年份的月度营销各项明细（与页面「运营数据」一致）
+// 校区运营：导出「运营数据」分组全部表格（在读人数变化 / 月度营销各项明细 / 月度成本及利润明细）
 function exportOpsData() {
-  const rows = buildSalesChartData(_scYear);
   const money = n => Math.round(n * 10) / 10;
-  const headers = ['月份','新招人数','续费人数','退费人数','试听上门','试听报名','当面转化率','新招金额','续费金额','退费金额','净收入'];
+  const monHeaders = Array.from({ length: 12 }, (_, i) => (i + 1) + '月');
+
+  // ① 在读人数变化（年份为行、1–12 月为列，与页面一致）
+  const enrollHeaders = ['年份'].concat(monHeaders);
+  const enrollBody = ENROLL_YEARS.map(y =>
+    [y + ' 年'].concat(Array.from({ length: 12 }, (_, i) => _enrollValOf(y, i + 1)))
+  );
+
+  // ② 月度营销各项明细
+  const rows = buildSalesChartData(_scYear);
+  const mktHeaders = ['月份','新招人数','续费人数','退费人数','试听上门','试听报名','当面转化率','新招金额','续费金额','退费金额','净收入'];
   const sum = k => rows.reduce((s, r) => s + r[k], 0);
   const nv = sum('trialVisited'), sv = sum('trialSigned');
-  const body = rows.map(r => [r.label, r.newCount, r.renewCount, r.refundCount, r.trialVisited, r.trialSigned,
+  const mktBody = rows.map(r => [r.label, r.newCount, r.renewCount, r.refundCount, r.trialVisited, r.trialSigned,
     r.rate.toFixed(1) + '%', money(r.newCash), money(r.renCash), money(r.refCash), money(r.net)]);
-  body.push(['合计', sum('newCount'), sum('renewCount'), sum('refundCount'), nv, sv,
+  mktBody.push(['合计', sum('newCount'), sum('renewCount'), sum('refundCount'), nv, sv,
     (nv ? (sv / nv * 100).toFixed(1) : '0.0') + '%', money(sum('newCash')), money(sum('renCash')), money(sum('refCash')), money(sum('net'))]);
-  exportCSV(headers, body, 'DK邻里校区运营_' + _scYear + '年_' + new Date().toISOString().substring(0, 10) + '.csv');
+
+  // ③ 月度成本及利润明细（列顺序与页面一致：前六项 + 固定支出 + 后五项 + 合计/确认收入/净利润/利润率）
+  const costHeaders = ['月份'].concat(
+    FIXED_COST_FIELDS.map(f => f[1]), ['固定支出'], REST_COST_FIELDS.map(f => f[1]),
+    ['合计', '确认收入', '净利润', '利润率']
+  );
+  const months = _costMonths(_scYear);
+  const fieldTotals = {};
+  COST_FIELDS.forEach(f => fieldTotals[f[0]] = 0);
+  let grand = 0, revenueGrand = 0, profitGrand = 0;
+  const costBody = months.map(m => {
+    const row = _costRowOf(_scYear, m);
+    const vals = {};
+    COST_FIELDS.forEach(f => { vals[f[0]] = parseFloat(row[f[0]]) || 0; fieldTotals[f[0]] += vals[f[0]]; });
+    const total = COST_FIELDS.reduce((s, f) => s + vals[f[0]], 0);
+    const fixed = FIXED_COST_FIELDS.reduce((s, f) => s + vals[f[0]], 0);
+    const revenue = _revenueOf(_scYear, m);
+    const profit = revenue - total;
+    grand += total; revenueGrand += revenue; profitGrand += profit;
+    return [m + '月'].concat(
+      FIXED_COST_FIELDS.map(f => vals[f[0]]), [Number(_fmt1(fixed))],
+      REST_COST_FIELDS.map(f => vals[f[0]]),
+      [Number(_fmt1(total)), Number(_fmt1(revenue)), Number(_fmt1(profit)), _fmt1(_costProfitRate(profit, revenue)) + '%']
+    );
+  });
+  const fixedGrand = FIXED_COST_FIELDS.reduce((s, f) => s + fieldTotals[f[0]], 0);
+  costBody.push(['合计'].concat(
+    FIXED_COST_FIELDS.map(f => Number(fieldTotals[f[0]].toFixed(2))), [Number(_fmt1(fixedGrand))],
+    REST_COST_FIELDS.map(f => Number(fieldTotals[f[0]].toFixed(2))),
+    [Number(_fmt1(grand)), Number(_fmt1(revenueGrand)), Number(_fmt1(profitGrand)),
+      _fmt1(_costProfitRate(profitGrand, revenueGrand)) + '%']
+  ));
+
+  exportCSVSections([
+    { title: '在读人数变化', headers: enrollHeaders, rows: enrollBody },
+    { title: '月度营销各项明细（' + _scYear + ' 年）', headers: mktHeaders, rows: mktBody },
+    { title: '月度成本及利润明细（' + _scYear + ' 年）', headers: costHeaders, rows: costBody }
+  ], 'DK邻里校区运营_' + _scYear + '年_' + new Date().toISOString().substring(0, 10) + '.csv');
 }
 
 function updateCounts() {
@@ -6047,6 +6098,23 @@ function csvEscape(val) {
 function exportCSV(headers, rows, filename) {
   let csv = '\uFEFF' + headers.map(csvEscape).join(',') + '\n';
   rows.forEach(r => { csv += r.map(csvEscape).join(',') + '\n'; });
+  const blob = new Blob([csv], {type:'text/csv;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  showToast('已导出: ' + filename);
+}
+// 多表导出：一个 CSV 内按页面顺序分成若干区块，每块 = 标题行 + 表头 + 数据，块间空一行
+function exportCSVSections(sections, filename) {
+  const lines = [];
+  sections.forEach(sec => {
+    lines.push([sec.title].map(csvEscape).join(','));
+    lines.push(sec.headers.map(csvEscape).join(','));
+    (sec.rows || []).forEach(r => lines.push(r.map(csvEscape).join(',')));
+    lines.push('');
+  });
+  const csv = '\uFEFF' + lines.join('\n');
   const blob = new Blob([csv], {type:'text/csv;charset=utf-8'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
