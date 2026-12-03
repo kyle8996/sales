@@ -68,9 +68,9 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
 .sc-kpi{background:linear-gradient(135deg,#1e293b,#0f172a);border-radius:8px;padding:8px 10px;border-left:3px solid var(--accent,#1d4ed8);box-shadow:0 1px 4px rgba(15,23,42,.16)}
 .sc-kpi .k{font-size:11px;color:#cbd5e1;margin-bottom:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sc-kpi .v{font-size:16px;font-weight:700;color:#fff;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* 月度明细表：紧凑行高 */
+/* 月度营销各项明细：紧凑行高 */
 .sc-table-wrap{overflow-x:auto;border:1px solid #eef2f6;border-radius:8px}
-.sc-table{width:100%;border-collapse:collapse;font-size:11px;min-width:900px}
+.sc-table{width:100%;border-collapse:collapse;font-size:11px;min-width:1000px}
 .sc-table th,.sc-table td{border-bottom:1px solid #eef2f6;padding:5px 8px;text-align:center;white-space:nowrap}
 .sc-table thead th{background:#f8fafc;color:#475569;font-weight:600;position:sticky;top:0}
 .sc-table tbody tr:nth-child(even){background:#fbfdff}
@@ -2032,21 +2032,33 @@ function _scBarPanel(title, series, opt) {
   const legend = series.map(s => '<span><i class="sc-dot" style="background:' + s.color + '"></i>' + s.name + '</span>').join('');
   return '<div class="sc-panel"><h3>' + title + '</h3>' + svg + '<div class="sc-legend">' + legend + '</div></div>';
 }
+// 月度明细中的「确认收入」复用运营图表同一套 FIFO 确收口径
+function _scConfirmedOf(label) {
+  const month = parseInt(String(label).replace(/[^0-9]/g, ''), 10);
+  const i = (_scRevMonths || []).indexOf(month);
+  return i >= 0 ? (Number(_scRevValues[i]) || 0) : 0;
+}
+function _scMoney1(n) {
+  return '¥' + Number(_fmt1(n)).toLocaleString('zh-CN', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+}
 function _scTable(rows) {
   const money = n => '¥' + Math.round(n).toLocaleString('zh-CN');
   let h = '<div class="sc-table-wrap"><table class="sc-table"><thead><tr>' +
-    ['月份','新招人数','续费人数','退费人数','试听上门','试听报名','当面转化率','新招金额','续费金额','退费金额','净收入']
+    ['月份','新招人数','续费人数','退费人数','试听上门','试听报名','当面转化率','新招金额','续费金额','退费金额','净收入','确认收入']
       .map(t => '<th>' + t + '</th>').join('') + '</tr></thead><tbody>';
   rows.forEach(r => {
     h += '<tr><td><b>' + r.label + '</b></td><td>' + r.newCount + '</td><td>' + r.renewCount + '</td><td>' + r.refundCount +
       '</td><td>' + r.trialVisited + '</td><td>' + r.trialSigned + '</td><td>' + r.rate.toFixed(1) + '%</td><td>' + money(r.newCash) +
-      '</td><td>' + money(r.renCash) + '</td><td>' + money(r.refCash) + '</td><td>' + money(r.net) + '</td></tr>';
+      '</td><td>' + money(r.renCash) + '</td><td>' + money(r.refCash) + '</td><td>' + money(r.net) +
+      '</td><td>' + _scMoney1(_scConfirmedOf(r.label)) + '</td></tr>';
   });
   const sum = k => rows.reduce((s, r) => s + r[k], 0);
   const nv = sum('trialVisited'), sv = sum('trialSigned');
+  const confirmedTotal = rows.reduce((s, r) => s + _scConfirmedOf(r.label), 0);
   h += '<tr class="tot"><td>合计</td><td>' + sum('newCount') + '</td><td>' + sum('renewCount') + '</td><td>' + sum('refundCount') +
     '</td><td>' + nv + '</td><td>' + sv + '</td><td>' + (nv ? (sv / nv * 100).toFixed(1) : '0.0') + '%</td><td>' + money(sum('newCash')) +
-    '</td><td>' + money(sum('renCash')) + '</td><td>' + money(sum('refCash')) + '</td><td>' + money(sum('net')) + '</td></tr>';
+    '</td><td>' + money(sum('renCash')) + '</td><td>' + money(sum('refCash')) + '</td><td>' + money(sum('net')) +
+    '</td><td>' + _scMoney1(confirmedTotal) + '</td></tr>';
   return h + '</tbody></table></div>';
 }
 
@@ -2402,14 +2414,14 @@ async function renderSalesCharts() {
     '<select id="scYearSelect" class="sc-year-select" onchange="switchSalesChartYear(this.value)">' +
       years.map(y => '<option value="' + y + '"' + (y === _scYear ? ' selected' : '') + '>' + y + ' 年</option>').join('') +
     '</select>' +
-    '<span class="sc-year-hint">切换年份后，上方统计、月度明细表与下方图表整页同步刷新' + (emptyYear ? ' · 该年份暂无数据' : '') + '</span>' +
+    '<span class="sc-year-hint">切换年份后，上方统计、月度营销各项明细与下方图表整页同步刷新' + (emptyYear ? ' · 该年份暂无数据' : '') + '</span>' +
   '</div>';
   box.innerHTML = yearBar +
     '<div class="sc-group">' +
       '<div class="sc-group-title">运营数据</div>' +
       '<div class="sc-kpis">' + kpis.map(x => '<div class="sc-kpi" style="--accent:' + x.c + '"><div class="k">' + x.k + '</div><div class="v">' + x.v + '</div></div>').join('') + '</div>' +
       _enrollTable() +
-      '<div class="sc-section-title">' + _scYear + ' 年月度明细表</div>' +
+      '<div class="sc-section-title">月度营销各项明细</div>' +
       _scTable(rows) +
       _costTable(_scYear) +
     '</div>' +
@@ -2421,17 +2433,18 @@ async function renderSalesCharts() {
     '</div>';
 }
 
-// 校区运营：导出当前年份的月度明细表（与页面「运营数据」一致）
+// 校区运营：导出当前年份的月度营销各项明细（与页面「运营数据」一致）
 function exportOpsData() {
   const rows = buildSalesChartData(_scYear);
   const money = n => Math.round(n * 10) / 10;
-  const headers = ['月份','新招人数','续费人数','退费人数','试听上门','试听报名','当面转化率','新招金额','续费金额','退费金额','净收入'];
+  const headers = ['月份','新招人数','续费人数','退费人数','试听上门','试听报名','当面转化率','新招金额','续费金额','退费金额','净收入','确认收入'];
   const sum = k => rows.reduce((s, r) => s + r[k], 0);
   const nv = sum('trialVisited'), sv = sum('trialSigned');
+  const confirmedTotal = rows.reduce((s, r) => s + _scConfirmedOf(r.label), 0);
   const body = rows.map(r => [r.label, r.newCount, r.renewCount, r.refundCount, r.trialVisited, r.trialSigned,
-    r.rate.toFixed(1) + '%', money(r.newCash), money(r.renCash), money(r.refCash), money(r.net)]);
+    r.rate.toFixed(1) + '%', money(r.newCash), money(r.renCash), money(r.refCash), money(r.net), _fmt1(_scConfirmedOf(r.label))]);
   body.push(['合计', sum('newCount'), sum('renewCount'), sum('refundCount'), nv, sv,
-    (nv ? (sv / nv * 100).toFixed(1) : '0.0') + '%', money(sum('newCash')), money(sum('renCash')), money(sum('refCash')), money(sum('net'))]);
+    (nv ? (sv / nv * 100).toFixed(1) : '0.0') + '%', money(sum('newCash')), money(sum('renCash')), money(sum('refCash')), money(sum('net')), _fmt1(confirmedTotal)]);
   exportCSV(headers, body, 'DK邻里校区运营_' + _scYear + '年_' + new Date().toISOString().substring(0, 10) + '.csv');
 }
 
@@ -5831,7 +5844,7 @@ function exportTab() {
     // 销售管理：提示用户使用Tab内的导出按钮
     showToast('请在销售管理Tab中点击对应的导出按钮', false);
   } else if (_currentTab === 'ops') {
-    // 校区运营：导出当前年份的月度明细表
+    // 校区运营：导出当前年份的月度营销各项明细
     exportOpsData();
   } else if (_currentTab === 'revenue') {
     // 确收表：导出确认课时费收入
