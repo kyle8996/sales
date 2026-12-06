@@ -6138,25 +6138,40 @@ function exportReminders() {
 }
 
 function exportTrials() {
-  // 导出试听排期数据
+  // 导出试听排期：一次邀约 = 一条记录，历史试听与二次上门邀约都会保留
   const headers = ['场次日期','场次时间','场次标题','当前报名','容量','客户姓名','电话','家长','级别','状态'];
-  const rows = [];
-  _trialSchedule.forEach(sch => {
-    const sess = _trialSessions.find(s => s.id === sch.session_id);
-    const c = _customers.find(c => c.id === sch.customer_id);
-    rows.push([
-      sess ? sess.session_date||'' : '',
-      sess ? (sess.start_time||'') + '-' + (sess.end_time||'') : '',
-      sess ? sess.title||'' : '',
-      '',
-      sess ? (sess.enrolled_count||0) + '/' + (sess.capacity||0) : '',
-      c ? c.name||'' : '',
-      c ? c.phone||'' : '',
-      c ? c.parent||'' : '',
-      c ? c.level||'' : '',
-      c ? c.status||'' : ''
-    ]);
+  // 各场次已预约人数（与「试听场次」表格口径一致：按 trial_session_id 统计）
+  const bookedMap = {};
+  _trialSchedule.forEach(ts => {
+    if (ts.status === '已预约' && ts.trial_session_id != null) {
+      bookedMap[ts.trial_session_id] = (bookedMap[ts.trial_session_id] || 0) + 1;
+    }
   });
+  const rows = _trialSchedule.map(sch => {
+    const sess = _trialSessions.find(s => s.id === sch.trial_session_id);
+    const c = _customers.find(x => x.id === sch.customer_id);
+    // 场次字段：trial_session_id / max_capacity；无关联场次的遗留记录回退客户表 trial_date，避免整行空白
+    let date = '', time = '', title = '', cap = '', booked = '';
+    if (sess) {
+      date = String(sess.session_date || '').substring(0, 10);
+      time = (sess.start_time || '') + (sess.end_time ? '-' + sess.end_time : '');
+      title = sess.title || '';
+      cap = sess.max_capacity || '';
+      booked = bookedMap[sess.id] || 0;
+    } else {
+      const d = String((c && c.trial_date) || '');
+      date = d.substring(0, 10);
+      time = d.length > 10 ? d.substring(11, 16) : '';
+    }
+    // 状态与月历卡片一致，按「本次邀约」判定：已报 / 未报 / 待上门（不套用客户累计状态）
+    let st = '';
+    if (c) st = c.status === '已报名' ? '已报' : (_trialVisited(sch, c) ? '未报' : '待上门');
+    return [date, time, title, booked, cap,
+            c ? c.name || '' : '', c ? c.phone || '' : '', c ? c.parent || '' : '',
+            c ? c.level || '' : '', st];
+  });
+  // 按场次日期 + 时间排序，早的在前
+  rows.sort((a, b) => (String(a[0]) + ' ' + String(a[1])).localeCompare(String(b[0]) + ' ' + String(b[1])));
   exportCSV(headers, rows, 'DK邻里试听邀约_' + new Date().toISOString().substring(0,10) + '.csv');
 }
 
