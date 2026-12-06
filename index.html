@@ -1213,7 +1213,8 @@ async function loadAll() {
 
   // 先用缓存即时出数（重复打开秒开），后台再拉最新数据覆盖
   const cC = _cacheGet('customers'), cF = _cacheGet('followups'), cCl = _cacheGet('classes'),
-        cR = _cacheGet('renewals'), cS = _cacheGet('students'), cRef = _cacheGet('referrals');
+        cR = _cacheGet('renewals'), cS = _cacheGet('students'), cRef = _cacheGet('referrals'),
+        cTS = _cacheGet('trial_schedule'), cSS = _cacheGet('trial_sessions');
   if (cC || cF || cRef) {
     if (cC) _customers = cC;
     if (cF) _followups = cF;
@@ -1221,6 +1222,8 @@ async function loadAll() {
     if (cR) _renewals = cR;
     if (cS) _students = cS;
     if (cRef) _referrals = cRef;
+    if (cTS) _trialSchedule = cTS;
+    if (cSS) _trialSessions = cSS;
     // 试用缓存先渲染首屏
     renderCustomers(); updateCounts(); fillFilters();
     renderSales(); fillSalesFilters();
@@ -1236,7 +1239,9 @@ async function loadAll() {
     fetchAllRows(() => sb.from('renewals').select('*').eq('source', 'sales').order('created_at', {ascending: false})),
     fetchAllRows(() => sb.from('students').select('*')),
     fetchAllRows(() => sb.from('refunds').select('*').order('created_at', {ascending: false})),
-    fetchAllRows(() => sb.from('referrals').select('*').order('reg_date', {ascending: false}))
+    fetchAllRows(() => sb.from('referrals').select('*').order('reg_date', {ascending: false})),
+    fetchAllRows(() => sb.from('trial_schedule').select('*')),
+    fetchAllRows(() => sb.from('trial_sessions').select('*').order('session_date', {ascending: true}))
   ]);
   const get = (i) => results[i].status === 'fulfilled' ? (results[i].value.data || []) : [];
   _customers = get(0);
@@ -1246,6 +1251,10 @@ async function loadAll() {
   _students = get(4);
   _refunds = get(5);
   _referrals = get(6);
+  // 试听邀约：首屏即加载，保证客户管理列表的上门日期/待上门邀约判定不依赖懒加载
+  _trialSchedule = get(7);
+  _trialSessions = get(8);
+  _trialLoaded = true;
 
   // 写入缓存供下次秒开
   _cacheSet('customers', _customers);
@@ -1254,6 +1263,8 @@ async function loadAll() {
   _cacheSet('renewals', _renewals);
   _cacheSet('students', _students);
   _cacheSet('referrals', _referrals);
+  _cacheSet('trial_schedule', _trialSchedule);
+  _cacheSet('trial_sessions', _trialSessions);
   // 月度销售台账：首次进入按当前年月默认显示（避免写死默认值），之后保留用户手动选择的月份，不随数据刷新重置
   const ly = document.getElementById('ledgerYear');
   const lm = document.getElementById('ledgerMonth');
@@ -1821,7 +1832,7 @@ function buildSalesChartData(year) {
     _trialSchedule.filter(ts => ts.status === '已预约' && sessIds.has(ts.trial_session_id)).forEach(ts => {
       const c = _customers.find(x => x.id === ts.customer_id);
       if (!c) return;
-      if (ts.attended || c.status === '已上门未报名' || c.status === '已报名') visited.add(ts.customer_id);
+      if (_trialVisited(ts, c)) visited.add(ts.customer_id);
       if (c.status === '已报名') signed.add(ts.customer_id);
     });
     const newCash = newC.reduce((s, c) => s + (parseFloat(c.total_payment) || 0), 0);
@@ -2776,7 +2787,8 @@ function renderCustomers() {
   const isNopark = _currentSubTab === 'nopark';
   let list;
   if (_currentSubTab === 'trial') list = _customers.filter(c => c.status === '已上门未报名');
-  else if (_currentSubTab === 'promised') list = _customers.filter(c => c.status === '未上门' && c.trial_date);
+  else if (_currentSubTab === 'promised') list = _customers.filter(c => c.trial_date && (
+    c.status === '未上门' || !c.status || c.status === '新线索' || _hasPendingTrial(c.id)));
   else if (isNopark) list = _customers.filter(c => c.phone_parked);
   else list = _customers.filter(c => (c.status === '未上门' || !c.status || c.status === '新线索') && !c.trial_date && !c.phone_parked);
 
@@ -2814,11 +2826,11 @@ function renderCustomers() {
     '<th style="min-width:80px">操作</th>' +
   '</tr>';
 
-  // 已上门按上门日期倒序（最近在前）
+  // 已上门按「历史上门日期」倒序（最近在前）；二次上门客户的 trial_date 已指向新邀约，不能用于排序
   if (isTrial) {
     list.sort((a, b) => {
-      const da = a.trial_date || '';
-      const db = b.trial_date || '';
+      const da = _schedDateTime(_schedOf(a.id, false), String(a.trial_date || '').substring(0, 10));
+      const db = _schedDateTime(_schedOf(b.id, false), String(b.trial_date || '').substring(0, 10));
       if (!da && !db) return 0;
       if (!da) return 1;
       if (!db) return -1;
@@ -2854,29 +2866,16 @@ function renderCustomers() {
         lastFollowContent = (custFus[0].content || '').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       }
     }
-    // 试听邀约时间（仅承诺上门promised Tab）
+    // 试听邀约时间（承诺上门 Tab）：显示本次待上门邀约，取客户表 trial_date（已含具体时间）
     let trialDate = '';
     if (_currentSubTab === 'promised' && c.trial_date) {
-      const datePart = c.trial_date.substring(0, 10);
-      const ts = _trialSchedule.find(t => t.customer_id === c.id && t.status === '已预约');
-      if (ts && ts.trial_session_id) {
-        const sess = _trialSessions.find(s => s.id === ts.trial_session_id);
-        trialDate = datePart + ' ' + (sess ? (sess.start_time||'') : '');
-      } else {
-        trialDate = datePart;
-      }
+      const dt = String(c.trial_date);
+      trialDate = dt.substring(0, 10) + (dt.length > 10 ? ' ' + dt.substring(11, 16) : '');
     }
-    // 上门日期（已上门未报名Tab用）
+    // 上门日期（已上门未报名 Tab）：取历史「已上门」的那次邀约，不被二次上门的新邀约覆盖
     let visitDate = '';
-    if (isTrial && c.trial_date) {
-      const datePart = c.trial_date.substring(0, 10);
-      const ts = _trialSchedule.find(t => t.customer_id === c.id && t.status === '已预约');
-      if (ts && ts.trial_session_id) {
-        const sess = _trialSessions.find(s => s.id === ts.trial_session_id);
-        visitDate = datePart + ' ' + (sess ? (sess.start_time||'') : '');
-      } else {
-        visitDate = datePart;
-      }
+    if (isTrial) {
+      visitDate = _schedDateTime(_schedOf(c.id, false), String(c.trial_date || '').substring(0, 10));
     }
     const cTags = (c.tags || '').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     html += '<tr>' +
@@ -4117,7 +4116,11 @@ async function saveCustomer() {
     // 检测试听时间是否被清空（从有值变为null），需同步清理 trial_schedule
     const oldCust = _customers.find(c => c.id === parseInt(editId));
     if (oldCust && oldCust.trial_date && !data.trial_date) {
-      await sb.from('trial_schedule').delete().eq('customer_id', parseInt(editId));
+      // 只清理「待上门」的邀约；已上门的历史记录必须保留
+      await sb.from('trial_schedule').delete()
+        .eq('customer_id', parseInt(editId))
+        .eq('status', '已预约')
+        .or('attended.eq.false,attended.is.null');
     }
   }
   if (err) {
@@ -4214,21 +4217,15 @@ async function saveFollowup() {
     const sess = _trialSessions.find(s => s.id === parseInt(trialSessionId));
     if (sess) {
       trialDate = sess.session_date + 'T' + (sess.start_time||'19:00');
-      // 同时记录到 trial_schedule（先查是否已有记录，有则更新，避免重复）
-      const existingSched = _trialSchedule.find(s => s.customer_id === cid);
-      if (existingSched) {
-        await sb.from('trial_schedule').update({
-          trial_session_id: parseInt(trialSessionId),
-          week_start: getWeekStart(sess.session_date),
-          status: '已预约',
-          attended: false
-        }).eq('id', existingSched.id);
-      } else {
+      // 一次邀约 = 一条记录：同客户不同场次可并存（二次上门保留历史），同一场次不重复插入
+      const sameSched = _trialSchedule.find(t => t.customer_id === cid && Number(t.trial_session_id) === parseInt(trialSessionId));
+      if (!sameSched) {
         await sb.from('trial_schedule').insert({
           customer_id: cid,
           trial_session_id: parseInt(trialSessionId),
           week_start: getWeekStart(sess.session_date),
-          status: '已预约'
+          status: '已预约',
+          attended: false
         });
       }
     }
@@ -4262,10 +4259,15 @@ async function saveFollowup() {
       trial_date: trialDate || undefined,
       updated_at: new Date().toISOString()
     }).eq('id', cid);
-    // 同步更新 trial_schedule.attended
+    // 同步更新 trial_schedule.attended：只标记「本次」邀约，避免把二次上门的未来邀约一并标成已上门
     if (trialAttended) {
-      await sb.from('trial_schedule').update({ attended: true })
-        .eq('customer_id', cid).eq('status', '已预约');
+      if (trialSessionId) {
+        await sb.from('trial_schedule').update({ attended: true })
+          .eq('customer_id', cid).eq('trial_session_id', parseInt(trialSessionId));
+      } else {
+        const pending = _schedOf(cid, true);
+        if (pending) await sb.from('trial_schedule').update({ attended: true }).eq('id', pending.id);
+      }
     }
   } else if (trialSessionId) {
     await sb.from('customers').update({
@@ -4368,6 +4370,46 @@ async function convertToStudent() {
 // ═══════════════════════════════════════
 // 试听邀约
 // ═══════════════════════════════════════
+// 一次邀约 = 一条 trial_schedule；同一客户允许多条（二次上门 / 复访）
+// 单条邀约是否「已上门」：
+//   1) 本条 attended=true 优先；
+//   2) 历史补录漏标记 attended 的：场次日期已过 + 客户累计状态为已上门/已报名 → 仍视为已上门（保持历史统计口径）；
+//   3) 未来场次不回溯套用客户状态，避免二次上门的新邀约被误标成「未报」。
+function _trialVisited(ts, cust) {
+  if (ts.attended) return true;
+  const sess = _trialSessions.find(s => s.id === ts.trial_session_id);
+  const d = sess ? String(sess.session_date || '').substring(0, 10) : '';
+  const c = cust || _customers.find(x => x.id === ts.customer_id);
+  // 无关联场次的遗留记录按历史数据处理，沿用客户累计状态兜底；有场次但日期在未来的新邀约不回溯套用
+  const isPast = !d || d <= toDateStr(new Date());
+  if (isPast && c && (c.status === '已上门未报名' || c.status === '已报名')) return true;
+  return false;
+}
+// 取该客户最相关的一条排期：preferPending=true 优先「待上门」（承诺上门用），否则取最近一次「已上门」
+function _schedOf(cid, preferPending) {
+  const all = _trialSchedule.filter(t => t.customer_id === cid && t.status === '已预约');
+  if (!all.length) return null;
+  const c = _customers.find(x => x.id === cid);
+  const key = t => {
+    const sess = _trialSessions.find(x => x.id === t.trial_session_id);
+    return sess ? String(sess.session_date || '') + ' ' + String(sess.start_time || '') : '';
+  };
+  const sorted = all.slice().sort((a, b) => key(b).localeCompare(key(a)));
+  const match = sorted.find(t => preferPending ? !_trialVisited(t, c) : _trialVisited(t, c));
+  return match || sorted[0] || null;
+}
+// 客户是否仍有「待上门」的后续邀约（二次上门客户进「承诺上门」列表的依据）
+function _hasPendingTrial(cid) {
+  const c = _customers.find(x => x.id === cid);
+  return _trialSchedule.some(t => t.customer_id === cid && t.status === '已预约' && !_trialVisited(t, c));
+}
+// 某条排期对应场次的「日期 时间」，无场次数据时回落客户表 trial_date
+function _schedDateTime(sch, fallback) {
+  if (!sch) return fallback || '';
+  const sess = _trialSessions.find(s => s.id === sch.trial_session_id);
+  if (!sess) return fallback || '';
+  return String(sess.session_date || '').substring(0, 10) + (sess.start_time ? ' ' + sess.start_time : '');
+}
 // 试听月历顶部三项统计：本月上门人数 / 本月报名人数 / 当面转化率
 function renderTrialStats() {
   const { year, month } = _currentMonthYear;
@@ -4378,7 +4420,7 @@ function renderTrialStats() {
     const c = _customers.find(x => x.id === ts.customer_id);
     if (!c) return;
     // 上门口径与月历卡片一致：attended 或 客户状态已上门/已报名
-    if (ts.attended || c.status === '已上门未报名' || c.status === '已报名') visited.add(ts.customer_id);
+    if (_trialVisited(ts, c)) visited.add(ts.customer_id);
     if (c.status === '已报名') signed.add(ts.customer_id);
   });
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
@@ -4434,8 +4476,8 @@ function renderTrialCalendar() {
       _trialSchedule.filter(ts => ts.status === '已预约' && ts.trial_session_id === s.id).forEach(ts => {
         const cust = _customers.find(c => c.id === ts.customer_id);
         if (cust) {
-          // attended 以 trial_schedule 为准，但如果客户状态已是已上门/已报名，也视为已上门
-          const isAttended = ts.attended || cust.status === '已上门未报名' || cust.status === '已报名';
+          // 按「本次邀约」判定：历史漏标记用客户累计状态兜底，未来新邀约不回溯套用
+          const isAttended = _trialVisited(ts, cust);
           sessCustomers.push({...cust, attended: isAttended});
         }
       });
@@ -5882,7 +5924,8 @@ function exportTab() {
     // 客户管理：根据当前子Tab和筛选条件导出
     let list;
     if (_currentSubTab === 'trial') list = _customers.filter(c => c.status === '已上门未报名');
-    else if (_currentSubTab === 'promised') list = _customers.filter(c => c.status === '未上门' && c.trial_date);
+    else if (_currentSubTab === 'promised') list = _customers.filter(c => c.trial_date && (
+    c.status === '未上门' || !c.status || c.status === '新线索' || _hasPendingTrial(c.id)));
     else list = _customers.filter(c => (c.status === '未上门' || !c.status || c.status === '新线索') && !c.trial_date);
 
     // 应用筛选条件
@@ -5921,13 +5964,12 @@ function exportTab() {
     const headers = ['序号','姓名','出生日期','年龄','年级','学校','家长','电话','一级渠道','二级渠道','级别','状态','报名日期','报名班级','试听时间','跟进人','标签'].concat(isTrialExport ? ['Demo老师'] : []);
     const rows = list.map((c, idx) => {
       // 试听时间：带具体时间
-      let trialDt = c.trial_date || '';
-      if (trialDt) {
-        const ts = _trialSchedule.find(t => t.customer_id === c.id && t.status === '已预约');
-        if (ts && ts.trial_session_id) {
-          const sess = _trialSessions.find(s => s.id === ts.trial_session_id);
-          trialDt = trialDt.substring(0,10) + ' ' + (sess ? (sess.start_time||'') : '');
-        }
+      let trialDt = '';
+      if (isTrialExport) {
+        trialDt = _schedDateTime(_schedOf(c.id, false), String(c.trial_date || '').substring(0, 10));
+      } else if (c.trial_date) {
+        const dt = String(c.trial_date);
+        trialDt = dt.substring(0, 10) + (dt.length > 10 ? ' ' + dt.substring(11, 16) : '');
       }
       const base = [
         idx + 1, c.name||'', c.birth_date||'', calcAge(c.birth_date)||(c.age||''), c.grade||'', c.school||'', c.parent||'', c.phone||'',
