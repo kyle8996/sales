@@ -3206,6 +3206,17 @@ async function setGiftName(kind, id, val) {
     showToast('报名礼物名称已保存', true);
   } catch (e) { showToast('保存失败: ' + e.message, false); }
 }
+// 新招学员「列表 + 导出」统一排序口径：报名日期倒序（新报名的在前），同日按录入时间倒序。
+// 背景：老线索转报名的客户 created_at 仍是当初建档时间，若只按 created_at 排会沉到列表末尾，
+// 与「刚录入的新招」不符；报名日期才是新招业务口径。同日多条再用 created_at 保证最新录入在前，
+// 避免历史上「同一天报名日期相同、顺序杂乱」的问题重现。
+function sortSignedCustomers(list) {
+  return list.sort((a, b) => {
+    const da = a.enrollment_date || '', db = b.enrollment_date || '';
+    if (da !== db) return db.localeCompare(da);
+    return (b.created_at || '').localeCompare(a.created_at || '');
+  });
+}
 function renderSales() {
   updateCounts();
   const gmap = genderMap();
@@ -3229,17 +3240,8 @@ function renderSales() {
   updateGenderFilterOptions('salesFilterGender', list, function (c) { return c.name; }, gmap, true);
   if (fGender !== 'all') list = list.filter(c => genderFilterMatch(genderOf(c, c.name, gmap, true), fGender));
 
-  // 按录入系统的时间倒序（最新录入排最前），与在读续费/退费学员口径一致。
-  // 修复：旧版按 enrollment_date 报名日期排，同一天录入的多名学员会因报名日期相同
-  // 而显示为杂乱顺序，与用户实际录入早晚不符；created_at 才是真实录入时间。
-  list.sort((a, b) => {
-    const ca = a.created_at || '';
-    const cb = b.created_at || '';
-    if (ca && cb && ca !== cb) return cb.localeCompare(ca);
-    // created_at 缺失时回退到报名日期
-    const da = a.enrollment_date || '', db = b.enrollment_date || '';
-    return db.localeCompare(da);
-  });
+  // 报名日期倒序 + 同日按录入时间倒序（详见 sortSignedCustomers 注释）
+  sortSignedCustomers(list);
 
   // 已在教务系统的学员：优先按"姓名+班级"判断；同时用"姓名+电话"兜底，
   // 避免销售记录里的"报名班级"和教务实际班级不一致时重复显示"转为学员"
@@ -3303,7 +3305,7 @@ function renderSales() {
 
 function exportSales() {
   const headers = ['序号','报名日期','姓名','出生日期','年龄','电话','家长','一级渠道','二级渠道','学校','家庭住址','Demo老师','报名班级','跟进人','课时数','书费','合计缴费','课单价','是否领取报名礼物','报名礼物名称'];
-  const list = _customers.filter(c => c.status === '已报名');
+  const list = sortSignedCustomers(_customers.filter(c => c.status === '已报名'));
   const rows = list.map((c, idx) => [
     idx + 1, c.enrollment_date||'', c.name||'', c.birth_date||'', calcAge(c.birth_date)||(c.age||''),
     c.phone||'', c.parent||'', c.source_primary||'', c.source_secondary||c.source||'', c.school||'',
