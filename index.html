@@ -81,6 +81,11 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
 .sc-cost-input{width:62px;padding:3px 3px;border:1px solid #cbd5e1;border-radius:5px;font-size:11px;text-align:center;background:#fff;color:#1e293b;-moz-appearance:textfield;appearance:textfield}
 .sc-cost-input::-webkit-outer-spin-button,.sc-cost-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .sc-cost-input:focus{outline:none;border-color:#1d4ed8;box-shadow:0 0 0 2px #dbeafe}
+/* 合作老师课时费：自动带出值（可手填覆盖） */
+.sc-cost-input.sc-cost-auto{background:#f0fdf4;border-color:#86efac;color:#15803d;font-weight:600}
+.sc-cost-input.sc-cost-auto:focus{background:#fff;border-color:#16a34a;box-shadow:0 0 0 2px #bbf7d0}
+.sc-cost-auto-th{background:#f0fdf4}
+.sc-cost-auto-tag{display:inline-block;margin-left:3px;padding:0 3px;border-radius:3px;background:#dcfce7;color:#15803d;font-size:9px;font-weight:700;vertical-align:1px}
 .sc-cost-final{min-width:96px;padding-left:10px;padding-right:10px}
 .sc-cost-total,.sc-cost-grand{font-weight:700;color:#ea580c}
 .sc-cost-revenue{font-weight:700;color:#d97706}
@@ -1689,7 +1694,7 @@ function switchTab(tab) {
   const idx = {sales:0, ops:1, customers:2, trials:3, reminders:4, revenue:5, split:6};
   document.getElementById(map[tab]).classList.add('active');
   document.querySelectorAll('header .tabs button')[idx[tab]].classList.add('active');
-  if (tab === 'ops') { renderSalesCharts(); }
+  if (tab === 'ops') { renderSalesCharts().then(_opsBackgroundRefresh); }
   if (tab === 'customers') { renderCustomers(); updateCounts(); }
   if (tab === 'trials') { refreshTrialData().then(renderTrialCalendar); }
   if (tab === 'reminders') renderReminders();
@@ -2102,9 +2107,120 @@ const COST_FIELDS = [
 const FIXED_COST_FIELDS = COST_FIELDS.slice(0, 6);
 const REST_COST_FIELDS = COST_FIELDS.slice(6);
 const FIXED_COST_SET = new Set(FIXED_COST_FIELDS.map(f => f[0]));
-function _costInputCell(f, vals) {
-  return '<td><input type="number" step="0.01" min="0" class="sc-cost-input" value="' + (vals[f[0]] || 0) +
-    '" placeholder="0" data-field="' + f[0] + '" oninput="_onCostInput(this)" onchange="saveMonthlyCost(this)"></td>';
+
+// ═══════════════════════════════════════
+// 「合作老师课时费」自动联动「课时分成 · 全部班级合计」
+// 口径与 renderSplit() 完全一致（同一套批次池 / 出勤 FIFO / 分成比例），
+// 但不依赖分成页的老师 / 班级 / 姓名筛选：固定汇总全部合作老师班级。
+// 规则：monthly_costs 该月填 0（或没填）= 自动值，随出勤实时重算；
+//       填了非 0 = 手动覆盖，保留手填值；把手动值改回 0 即恢复自动。
+// ═══════════════════════════════════════
+let _partnerFeeCache = { key: '', data: {} };
+// 数据指纹：出勤课时 / 缴费金额任一变化都会让缓存失效，保证 12 月跟着出勤走
+function _partnerFeeSignature(year) {
+  let ah = 0, bh = 0;
+  (_attendance || []).forEach(a => { ah += parseFloat(a.hours) || 0; });
+  (_revenue_batches || []).forEach(b => { bh += parseFloat(b.total_payment) || 0; });
+  return [year, (_attendance || []).length, (_students || []).length, (_classes || []).length,
+    (_revenue_batches || []).length, (_refunds || []).length, ah.toFixed(2), bh.toFixed(2)].join('|');
+}
+// 某年逐月「全部合作老师班级分成合计」→ { 月: 金额(1 位小数) }
+function _partnerFeeAuto(year) {
+  const sig = _partnerFeeSignature(year);
+  if (_partnerFeeCache.key === sig) return _partnerFeeCache.data;
+  const y = Number(year);
+  const currentMonth = (y === REVENUE_YEAR) ? new Date().getMonth() + 1 : 12;
+  const startMonth = _openingStartMonth(y, 8);
+  const months = [];
+  for (let m = startMonth; m <= currentMonth; m++) months.push(m);
+  const totals = {}; months.forEach(m => totals[m] = 0);
+  const getTeacherOf = c => (c.schedule && c.schedule.teacher) || c.teacher || '';
+  const splitClasses = (_classes || []).filter(c => { const t = getTeacherOf(c); return t && t !== 'Dora'; });
+  const refundedNames = new Set((_refunds || []).map(r => (r.student_name || '').trim()).filter(Boolean));
+  const attByStudent = {}, batchByStudent = {};
+  (_attendance || []).forEach(a => {
+    if (Number(a.year) !== y) return;
+    const h = parseFloat(a.hours) || 0;
+    if (h <= 0) return;
+    (attByStudent[a.student_id] = attByStudent[a.student_id] || []).push({ m: Number(a.month), h: h });
+  });
+  (_revenue_batches || []).forEach(b => {
+    (batchByStudent[b.student_id] = batchByStudent[b.student_id] || []).push(b);
+  });
+
+  splitClasses.forEach(cls => {
+    const rate = splitRateOf(cls), noSalesCut = isNoSalesCutClass(cls);
+    const stu = (_students || []).filter(s => Number(s.class_id) === Number(cls.id))
+      .filter(s => !refundedNames.has((s.name || '').trim()))
+      .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+    stu.forEach(st => {
+      // 批次池：与 renderSplit.poolOf 同口径
+      const pool = (batchByStudent[st.id] || [])
+        .filter(b => (!b.class_id || Number(b.class_id) === Number(cls.id)) && !(st.name === '王子谦' && Math.abs((parseFloat(b.hours) || 0) - 14) < 0.001))
+        .sort((a, b) => (a.batch_order || 0) - (b.batch_order || 0))
+        .map(b => {
+          const isNew = getBatchType(b) === '新招';
+          const pay = parseFloat(b.total_payment) || 0, book = parseFloat(b.book_fee) || 0;
+          const hrs = parseFloat(b.hours) || 0;
+          const splittable = splittableFee(isNew, pay - book, noSalesCut);
+          return { cindyPer: hrs > 0 ? splittable / hrs : 0, remain: hrs, date: b.payment_date || '' };
+        });
+      if (!pool.length) return;
+      // 出勤：与 renderSplit.attOf 同口径（含王子谦排除课时）
+      const all = (attByStudent[st.id] || []).map(r => ({ m: r.m, h: r.h })).sort((a, b) => a.m - b.m);
+      const ex = splitAttExcl(st.name);
+      if (ex) {
+        const left = {}; months.forEach(m => left[m] = ex[m] || 0);
+        all.forEach(r => {
+          const e = left[r.m] || 0;
+          if (e <= 0) return;
+          const d = Math.min(r.h, e);
+          r.h -= d; left[r.m] = e - d;
+        });
+      }
+      const bMonth = pool.map(() => ({}));
+      months.forEach(m => pool.forEach((b, bi) => bMonth[bi][m] = 0));
+      all.filter(r => r.h > 0.0001).forEach(rec => {
+        let need = rec.h;
+        const mm = rec.m;
+        const monthUpper = y + '-' + (mm < 10 ? '0' + mm : mm) + '-31';
+        for (let bi = 0; bi < pool.length; bi++) {
+          const b = pool[bi];
+          if (b.date && b.date !== '年前缴费' && b.date > monthUpper) continue;
+          if (b.remain <= 0) continue;
+          const d = Math.min(need, b.remain);
+          b.remain -= d; need -= d;
+          if (months.includes(mm)) bMonth[bi][mm] += d * b.cindyPer * rate;
+          if (need <= 0.001) break;
+        }
+      });
+      months.forEach(m => pool.forEach((b, bi) => { totals[m] += bMonth[bi][m]; }));
+    });
+  });
+  months.forEach(m => totals[m] = Math.round(totals[m] * 10) / 10);
+  _partnerFeeCache = { key: sig, data: totals };
+  return totals;
+}
+// 成本字段统一取值口：表格 / 图表 / 导出都走这里，口径永远一致
+function _costFieldValue(year, month, field) {
+  const row = _costRowOf(year, month);
+  const manual = parseFloat(row[field]) || 0;
+  if (field === 'partner_teacher_fee' && manual <= 0) {
+    return Number(_partnerFeeAuto(year)[Number(month)]) || 0;
+  }
+  return manual;
+}
+// 该月的「合作老师课时费」是否处于自动模式
+function _isPartnerFeeAuto(year, month) {
+  return (parseFloat(_costRowOf(year, month).partner_teacher_fee) || 0) <= 0;
+}
+function _costInputCell(f, vals, year, month) {
+  const isAuto = f[0] === 'partner_teacher_fee' && _isPartnerFeeAuto(year, month);
+  return '<td><input type="number" step="0.01" min="0" class="sc-cost-input' + (isAuto ? ' sc-cost-auto' : '') +
+    '" value="' + (vals[f[0]] || 0) +
+    '" placeholder="0" data-field="' + f[0] + '"' +
+    (isAuto ? ' title="按课时分成自动带出，随出勤实时更新；可直接手填覆盖，改回 0 恢复自动"' : '') +
+    ' oninput="_onCostInput(this)" onchange="saveMonthlyCost(this)"></td>';
 }
 function _costRowOf(year, month) {
   return (_monthlyCosts || []).find(r => Number(r.year) === Number(year) && Number(r.month) === Number(month)) || {};
@@ -2141,19 +2257,19 @@ function _costTable(year) {
   let h = '<div class="sc-card sc-card--amber">' +
     '<div class="sc-card-head"><span class="sc-card-badge">03</span><div>' +
     '<div class="sc-card-title">月度成本及利润明细</div>' +
-    '<div class="sc-card-sub">手填 · 改完自动保存</div></div></div>';
+    '<div class="sc-card-sub">手填 · 改完自动保存 · 合作老师课时费自动联动课时分成</div></div>' +
+    '<button type="button" class="sc-toggle" style="margin-left:auto;white-space:nowrap" onclick="refreshCostFromSplit()">🔄 刷新出勤并重算</button></div>';
   if (_monthlyCostsError) {
     h += '<div class="sc-cost-err">成本表尚未创建或加载失败：' + _monthlyCostsError + '。请先在 Supabase SQL Editor 执行 create_monthly_costs.sql；未建表前修改只在当前页面有效。</div>';
   }
   h += '<div class="sc-table-wrap"><table class="sc-table sc-cost-table"><thead><tr><th>月份</th>' +
     FIXED_COST_FIELDS.map(f => '<th>' + f[1] + '</th>').join('') +
     '<th class="sc-cost-fixed-col">固定支出</th>' +
-    REST_COST_FIELDS.map(f => '<th>' + f[1] + '</th>').join('') +
+    REST_COST_FIELDS.map(f => '<th' + (f[0] === 'partner_teacher_fee' ? ' class="sc-cost-auto-th" title="自动取自课时分成 · 全部班级合计"' : '') + '>' + f[1] + (f[0] === 'partner_teacher_fee' ? '<span class="sc-cost-auto-tag">自动</span>' : '') + '</th>').join('') +
     '<th class="sc-cost-final">合计</th><th class="sc-cost-final">确认收入</th><th class="sc-cost-final">净利润</th><th class="sc-cost-final">利润率</th></tr></thead><tbody>';
   months.forEach(m => {
-    const row = _costRowOf(year, m);
     const vals = {};
-    COST_FIELDS.forEach(f => { vals[f[0]] = parseFloat(row[f[0]]) || 0; fieldTotals[f[0]] += vals[f[0]]; });
+    COST_FIELDS.forEach(f => { vals[f[0]] = _costFieldValue(year, m, f[0]); fieldTotals[f[0]] += vals[f[0]]; });
     const rowTotal = COST_FIELDS.reduce((s, f) => s + vals[f[0]], 0);
     const fixedTotal = FIXED_COST_FIELDS.reduce((s, f) => s + vals[f[0]], 0);
     grand += rowTotal;
@@ -2163,9 +2279,9 @@ function _costTable(year) {
     profitGrand += profit;
     revenueGrand += revenue;
     h += '<tr data-cost-year="' + year + '" data-cost-month="' + m + '"><td><b>' + m + '月</b></td>' +
-      FIXED_COST_FIELDS.map(f => _costInputCell(f, vals)).join('') +
+      FIXED_COST_FIELDS.map(f => _costInputCell(f, vals, year, m)).join('') +
       '<td class="sc-cost-fixed" data-cost-fixed-row>' + _fmt1(fixedTotal) + '</td>' +
-      REST_COST_FIELDS.map(f => _costInputCell(f, vals)).join('') +
+      REST_COST_FIELDS.map(f => _costInputCell(f, vals, year, m)).join('') +
       '<td class="sc-cost-total sc-cost-final">' + _fmt1(rowTotal) + '</td>' +
       '<td class="sc-cost-revenue sc-cost-final" data-cost-revenue-row>' + _scMoney1(revenue) + '</td>' +
       '<td class="sc-cost-profit sc-cost-final' + (profit < 0 ? ' negative' : '') + '" data-cost-profit-row>' + _fmt1(profit) + '</td>' +
@@ -2182,7 +2298,15 @@ function _costTable(year) {
     '<td class="sc-cost-profit sc-cost-final' + (profitGrand < 0 ? ' negative' : '') + '" data-cost-profit-foot>' + _fmt1(profitGrand) + '</td>' +
     '<td class="sc-cost-rate sc-cost-final' + (rateGrand < 0 ? ' negative' : '') + '" data-cost-rate-foot>' + _fmt1(rateGrand) + '%</td></tr>';
   return h + '</tbody></table></div>' +
-    '<div class="sc-card-note">数字可直接修改，改完自动保存；确认收入为当月确收，净利润 = 确认收入 - 成本合计，利润率 = 净利润 / 确认收入；今年从 3 月起，2027 年起从 1 月起。</div></div>';
+    '<div class="sc-card-note">数字可直接修改，改完自动保存；确认收入为当月确收，净利润 = 确认收入 - 成本合计，利润率 = 净利润 / 确认收入；今年从 3 月起，2027 年起从 1 月起。<br><b style="color:#15803d">合作老师课时费</b>（浅绿底「自动」）= 取自「课时分成 · 全部班级合计」当月金额，随学员出勤实时变化；直接填数字即改为手填值，改回 0 恢复自动。8 月起有分成，之前月份为 0。</div></div>';
+}
+// 单元格取值：自动模式的合作老师课时费走统一取值口，保证表格合计与图表/导出一致
+function _costCellVal(inp, r) {
+  const field = inp.dataset.field;
+  if (field === 'partner_teacher_fee' && inp.classList.contains('sc-cost-auto')) {
+    return _costFieldValue(Number(r.dataset.costYear), Number(r.dataset.costMonth), field);
+  }
+  return parseFloat(inp.value) || 0;
 }
 function _refreshCostTotals(tr) {
   const table = tr && tr.closest('table');
@@ -2192,7 +2316,7 @@ function _refreshCostTotals(tr) {
   rows.forEach(r => {
     let sum = 0, fixed = 0;
     r.querySelectorAll('.sc-cost-input').forEach(inp => {
-      const v = parseFloat(inp.value) || 0;
+      const v = _costCellVal(inp, r);
       sum += v;
       if (FIXED_COST_SET.has(inp.dataset.field)) fixed += v;
     });
@@ -2224,7 +2348,7 @@ function _refreshCostTotals(tr) {
     let sum = 0;
     rows.forEach(r => {
       const inp = r.querySelector('input[data-field="' + f[0] + '"]');
-      sum += inp ? (parseFloat(inp.value) || 0) : 0;
+      sum += inp ? _costCellVal(inp, r) : 0;
     });
     grand += sum;
     if (FIXED_COST_SET.has(f[0])) fixedGrand += sum;
@@ -2278,7 +2402,17 @@ async function saveMonthlyCost(input) {
       : '保存失败：' + msg, false);
     return;
   }
-  showToast('已保存');
+  // 填 0 恢复自动：数据库存 0（自动模式），但输入框仍要显示实时自动值
+  if (field === 'partner_teacher_fee' && val <= 0) {
+    input.value = _costFieldValue(year, month, field);
+    input.classList.add('sc-cost-auto');
+    input.title = '按课时分成自动带出，随出勤实时更新；可直接手填覆盖，改回 0 恢复自动';
+    _refreshCostTotals(tr);
+    _refreshRevenueChart();
+    showToast('已恢复自动，按课时分成实时计算');
+  } else {
+    showToast('已保存');
+  }
 }
 
 // ═══════════════════════════════════════
@@ -2288,9 +2422,38 @@ async function saveMonthlyCost(input) {
 let _scRevMonths = [], _scRevValues = [];
 // 某月成本合计 = 月度成本及利润明细全部成本项之和
 function _costTotalOf(year, month) {
-  const row = (_monthlyCosts || []).find(r => Number(r.year) === Number(year) && Number(r.month) === Number(month));
-  if (!row) return 0;
-  return COST_FIELDS.reduce((s, f) => s + (parseFloat(row[f[0]]) || 0), 0);
+  // 走统一取值口：自动带出的合作老师课时费也要计入图表成本
+  return COST_FIELDS.reduce((s, f) => s + _costFieldValue(year, month, f[0]), 0);
+}
+// 就地刷新「自动」状态的合作老师课时费单元格 + 合计 + 图表（不重建整页，不打断其他输入）
+function _refreshCostAutoCells() {
+  const table = document.querySelector('.sc-cost-table');
+  if (!table) return false;
+  const rows = table.querySelectorAll('tr[data-cost-year]');
+  if (!rows.length) return false;
+  rows.forEach(r => {
+    const y = Number(r.dataset.costYear), m = Number(r.dataset.costMonth);
+    const inp = r.querySelector('input[data-field="partner_teacher_fee"]');
+    if (!inp || !_isPartnerFeeAuto(y, m)) return;   // 手填值不动
+    inp.value = _costFieldValue(y, m, 'partner_teacher_fee');
+    inp.classList.add('sc-cost-auto');
+  });
+  _refreshCostTotals(rows[0]);
+  _refreshRevenueChart();
+  return true;
+}
+// 手动点「🔄 刷新出勤并重算」：重新拉最新出勤/缴费批次后刷新
+async function refreshCostFromSplit() {
+  showToast('正在刷新出勤数据…');
+  await refreshRevenueData();
+  _refreshCostAutoCells();
+  showToast('已按最新出勤重算合作老师课时费');
+}
+// 进入校区运营页时，后台拉一次最新出勤并重算（教务录了出勤后自动跟上）
+function _opsBackgroundRefresh() {
+  refreshRevenueData().then(() => {
+    if (_currentTab === 'ops') _refreshCostAutoCells();
+  }).catch(() => {});
 }
 function _revenueSeries() {
   const labels = _scRevMonths.map(m => m + '月');
@@ -2322,6 +2485,14 @@ function _onCostInput(input) {
   let row = (_monthlyCosts || []).find(r => Number(r.year) === year && Number(r.month) === month);
   if (row) row[field] = val;
   else { row = { year: year, month: month }; row[field] = val; _monthlyCosts.push(row); }
+  // 合作老师课时费：填非 0 = 手动覆盖（去掉自动标记），填 0 = 恢复自动
+  if (field === 'partner_teacher_fee') {
+    const auto = val <= 0;
+    input.classList.toggle('sc-cost-auto', auto);
+    input.title = auto
+      ? '按课时分成自动带出，随出勤实时更新；可直接手填覆盖，改回 0 恢复自动'
+      : '手填值，已覆盖自动值；改回 0 可恢复自动';
+  }
   _refreshCostTotals(tr);
   _refreshRevenueChart();
 }
@@ -2532,9 +2703,8 @@ function exportOpsData() {
   COST_FIELDS.forEach(f => fieldTotals[f[0]] = 0);
   let grand = 0, revenueGrand = 0, profitGrand = 0;
   const costBody = months.map(m => {
-    const row = _costRowOf(_scYear, m);
     const vals = {};
-    COST_FIELDS.forEach(f => { vals[f[0]] = parseFloat(row[f[0]]) || 0; fieldTotals[f[0]] += vals[f[0]]; });
+    COST_FIELDS.forEach(f => { vals[f[0]] = _costFieldValue(_scYear, m, f[0]); fieldTotals[f[0]] += vals[f[0]]; });
     const total = COST_FIELDS.reduce((s, f) => s + vals[f[0]], 0);
     const fixed = FIXED_COST_FIELDS.reduce((s, f) => s + vals[f[0]], 0);
     const revenue = _revenueOf(_scYear, m);
