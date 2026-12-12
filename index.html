@@ -223,6 +223,7 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
 .tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:500}
 .tag-signed{background:#ecfdf5;color:#047857}
 .tag-trial{background:#fffbeb;color:#b45309}
+.tag-deposit{background:#fff7ed;color:#ea580c;border:1px solid #fed7aa}
 .tag-lead{background:#eef4ff;color:#1e40af}
 .tag-a{background:#fdf2f8;color:#be185d}
 .tag-b{background:#eef4ff;color:#1e40af}
@@ -505,6 +506,7 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
           <select id="salesFilterGender" class="gender-filter" onchange="renderSales()"><option value="all">全部性别</option><option value="男">男</option><option value="女">女</option><option value="unset">未填写</option></select>
           <input type="text" id="salesFilterSearch" placeholder="搜索姓名/电话/学校/班级/住址..." oninput="renderSales()" style="width:180px">
           <button class="btn btn-primary btn-sm" onclick="openCustomerModal(null,'sales')">＋ 新增学员</button>
+          <button class="btn btn-sm" onclick="openCustomerModal(null,'sales','已上门定金')" style="background:#fff7ed;color:#ea580c;border:1px solid #fed7aa" title="录入已交定金、尚未正式报名的学员">＋ 录入定金</button>
           <button class="btn btn-gray btn-sm" onclick="exportSales()">📥 导出</button>
         </div>
       </h2>
@@ -850,6 +852,7 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
       <label>状态<select id="custStatus">
         <option value="未上门">未上门</option>
         <option value="已上门未报名">已上门未报名</option>
+        <option value="已上门定金">已上门定金</option>
         <option value="已报名">已报名</option>
       </select></label>
       <label>报名日期<input type="date" id="custEnrollDate"></label>
@@ -2733,7 +2736,8 @@ function exportOpsData() {
 
 function updateCounts() {
   document.getElementById('cnt-signed').textContent = _customers.filter(c => c.status === '已报名').length;
-  document.getElementById('cnt-trial').textContent = _customers.filter(c => c.status === '已上门未报名').length;
+  // 已上门未报名 Tab 并入「已上门定金」（定金学员未正式报名，需在此 Tab 可见、不消失）
+  document.getElementById('cnt-trial').textContent = _customers.filter(c => c.status === '已上门未报名' || c.status === '已上门定金').length;
   document.getElementById('cnt-promised').textContent = _customers.filter(c => c.status === '未上门' && c.trial_date).length;
   document.getElementById('cnt-lead').textContent = _customers.filter(c => (c.status === '未上门' || !c.status || c.status === '新线索') && !c.trial_date && !c.phone_parked).length;
   const cntNopark = document.getElementById('cnt-nopark');
@@ -2956,7 +2960,7 @@ function renderCustomers() {
   
   const isNopark = _currentSubTab === 'nopark';
   let list;
-  if (_currentSubTab === 'trial') list = _customers.filter(c => c.status === '已上门未报名');
+  if (_currentSubTab === 'trial') list = _customers.filter(c => c.status === '已上门未报名' || c.status === '已上门定金');
   else if (_currentSubTab === 'promised') list = _customers.filter(c => c.trial_date && (
     c.status === '未上门' || !c.status || c.status === '新线索' || _hasPendingTrial(c.id)));
   else if (isNopark) list = _customers.filter(c => c.phone_parked);
@@ -3024,7 +3028,7 @@ function renderCustomers() {
   list.forEach((c, idx) => {
     const lvl = c.level || 'B';
     const lvlTag = 'tag tag-' + (lvl === 'A' ? 'a' : lvl === 'B' ? 'b' : 'c');
-    const stTag = c.status === '已上门未报名' ? 'tag tag-trial' : 'tag tag-lead';
+    const stTag = c.status === '已上门定金' ? 'tag tag-deposit' : c.status === '已上门未报名' ? 'tag tag-trial' : 'tag tag-lead';
     // 最近跟进时间（未上门/未留电话Tab）
     let lastFollowDate = '';
     let lastFollowContent = '';
@@ -3137,7 +3141,7 @@ function mselFill(key, title, options) {
 // 销售管理（已报名学员）
 // ═══════════════════════════════════════
 function fillSalesFilters() {
-  const signed = _customers.filter(c => c.status === '已报名');
+  const signed = _customers.filter(isSalesListCustomer);
   const sources = [...new Set(signed.map(c => c.source_primary).filter(Boolean))].sort();
   const owners = [...new Set(signed.map(c => c.owner).filter(Boolean))];
   const classes = [...new Set(signed.map(c => c.enrolled_class).filter(Boolean))].sort();
@@ -3376,6 +3380,18 @@ async function setGiftName(kind, id, val) {
     showToast('报名礼物名称已保存', true);
   } catch (e) { showToast('保存失败: ' + e.message, false); }
 }
+// 销售管理「新招学员」名单口径：正式已报名 + 已上门定金。
+// 仅用于销售名单的展示/筛选/导出；营收、确收、转学员、统计等口径仍严格用 status==='已报名'，
+// 因为定金尚未正式报名、未计入缴费，不能混入营收。定金学员用建档日期兜底参与排序，避免沉底。
+function isSalesListCustomer(c) {
+  return !!c && (c.status === '已报名' || c.status === '已上门定金');
+}
+function depositBadge(c) {
+  return c.status === '已上门定金'
+    ? '<span class="tag tag-deposit" style="margin-left:5px;font-size:11px">定金</span>'
+    : '';
+}
+
 // 新招学员「列表 + 导出」统一排序口径：报名日期倒序（新报名的在前），同日按录入时间倒序。
 // 背景：老线索转报名的客户 created_at 仍是当初建档时间，若只按 created_at 排会沉到列表末尾，
 // 与「刚录入的新招」不符；报名日期才是新招业务口径。同日多条再用 created_at 保证最新录入在前，
@@ -3390,7 +3406,7 @@ function sortSignedCustomers(list) {
 function renderSales() {
   updateCounts();
   const gmap = genderMap();
-  let list = _customers.filter(c => c.status === '已报名');
+  let list = _customers.filter(isSalesListCustomer);
 
   const fOwn = document.getElementById('salesFilterOwner').value;
   const fDemo = document.getElementById('salesFilterDemoTeacher').value;
@@ -3437,7 +3453,7 @@ function renderSales() {
     html += '<tr>' +
       cell(idx + 1) +
       cell(c.enrollment_date||'') +
-      cell(c.name||'', 'text-align:left;font-weight:600', genderBadge(c, c.name, {}, c.id)) +
+      cell(c.name||'', 'text-align:left;font-weight:600', depositBadge(c) + genderBadge(c, c.name, {}, c.id)) +
       cell(c.birth_date||'') +
       cell(calcAge(c.birth_date)||(c.age||'')) +
       cell(c.phone||'') +
@@ -3460,12 +3476,15 @@ function renderSales() {
         '<button class="btn btn-gray btn-xs" onclick="openFollowupModal(' + c.id + ')" title="跟进记录">📝</button> ' +
         (isConverted
           ? '<button class="btn btn-gray btn-xs" onclick="showToast(\'学员已在班级\',false)" title="已转学员" style="opacity:0.5">✅ 已转</button> '
-          : '<button class="btn btn-success btn-xs" onclick="openConvertModal(' + c.id + ')" title="转为学员">🎓 转为学员</button> ') +
+          : c.status === '已上门定金'
+            ? '<button class="btn btn-gray btn-xs" onclick="showToast(\'定金学员请先编辑状态为「已报名」再转学员\',false)" title="定金需先转正报名" style="opacity:0.75">🔒 待转正</button> '
+            : '<button class="btn btn-success btn-xs" onclick="openConvertModal(' + c.id + ')" title="转为学员">🎓 转为学员</button> ') +
         '<button class="btn btn-danger btn-xs" onclick="deleteCustomer(' + c.id + ')" title="删除">🗑️</button>' +
       '</td></tr>';
   });
   document.getElementById('salesTbody').innerHTML = html || '<tr><td colspan="21" class="empty-state">暂无新招学员</td></tr>';
-  const totalAmount = list.reduce((sum, c) => sum + (Number(c.total_payment) || 0), 0);
+  // 定金未正式报名，不计入合计金额（决策：定金不进营收/合计口径）
+  const totalAmount = list.reduce((sum, c) => sum + (c.status === '已上门定金' ? 0 : (Number(c.total_payment) || 0)), 0);
   document.getElementById('salesTfoot').innerHTML = '<tr>' +
     '<td colspan="18" style="text-align:right">合计金额：</td>' +
     '<td class="total-amount">¥' + totalAmount.toFixed(2) + '</td>' +
@@ -3474,10 +3493,10 @@ function renderSales() {
 }
 
 function exportSales() {
-  const headers = ['序号','报名日期','姓名','出生日期','年龄','电话','家长','一级渠道','二级渠道','学校','家庭住址','Demo老师','报名班级','跟进人','课时数','书费','合计缴费','课单价','是否领取报名礼物','报名礼物名称'];
-  const list = sortSignedCustomers(_customers.filter(c => c.status === '已报名'));
+  const headers = ['序号','类型','报名日期','姓名','出生日期','年龄','电话','家长','一级渠道','二级渠道','学校','家庭住址','Demo老师','报名班级','跟进人','课时数','书费','合计缴费','课单价','是否领取报名礼物','报名礼物名称'];
+  const list = sortSignedCustomers(_customers.filter(isSalesListCustomer));
   const rows = list.map((c, idx) => [
-    idx + 1, c.enrollment_date||'', c.name||'', c.birth_date||'', calcAge(c.birth_date)||(c.age||''),
+    idx + 1, c.status === '已上门定金' ? '定金' : '正式报名', c.enrollment_date||'', c.name||'', c.birth_date||'', calcAge(c.birth_date)||(c.age||''),
     c.phone||'', c.parent||'', c.source_primary||'', c.source_secondary||c.source||'', c.school||'',
     c.address||'',
     c.demo_teacher || '无Demo', c.enrolled_class||'', c.owner||'',
@@ -4165,9 +4184,9 @@ function onBirthDateChange() {
   }
 }
 
-function openCustomerModal(cid, fromModule) {
+function openCustomerModal(cid, fromModule, presetStatus) {
   document.getElementById('custEditId').value = cid || '';
-  document.getElementById('custModalTitle').textContent = cid ? '编辑客户' : (fromModule === 'sales' ? '新增新招学员' : '新增客户');
+  document.getElementById('custModalTitle').textContent = cid ? '编辑客户' : (presetStatus === '已上门定金' ? '录入定金学员' : fromModule === 'sales' ? '新增新招学员' : '新增客户');
   // 默认：未上门允许手动填年龄，已上门/销售模块只读自动计算
   let editableAge = fromModule !== 'sales' && _currentSubTab !== 'trial';
   const ageEl = document.getElementById('custAge');
@@ -4210,7 +4229,7 @@ function openCustomerModal(cid, fromModule) {
   } else {
     ['custName','custGender','custBirthDate','custAge','custGrade','custSchool','custAddress','custParent','custPhone','custTrialDate','custTags','custEnrollDate','custEnrollClass','custSourcePrimary','custSourceSecondary'].forEach(id => document.getElementById(id).value='');
     document.getElementById('custLevel').value = fromModule === 'sales' ? 'A' : 'B';
-    document.getElementById('custStatus').value = fromModule === 'sales' ? '已报名' : '未上门';
+    document.getElementById('custStatus').value = presetStatus || (fromModule === 'sales' ? '已报名' : '未上门');
     document.getElementById('custDemoTeacher').value = '';
     document.getElementById('custOwner').value = 'Kyle';
     document.getElementById('custCourseHours').value = '0';
@@ -6095,7 +6114,7 @@ function exportTab() {
     }
     // 客户管理：根据当前子Tab和筛选条件导出
     let list;
-    if (_currentSubTab === 'trial') list = _customers.filter(c => c.status === '已上门未报名');
+    if (_currentSubTab === 'trial') list = _customers.filter(c => c.status === '已上门未报名' || c.status === '已上门定金');
     else if (_currentSubTab === 'promised') list = _customers.filter(c => c.trial_date && (
     c.status === '未上门' || !c.status || c.status === '新线索' || _hasPendingTrial(c.id)));
     else list = _customers.filter(c => (c.status === '未上门' || !c.status || c.status === '新线索') && !c.trial_date);
