@@ -282,6 +282,7 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
 .day-customer .tag-converted{display:inline-block;padding:1px 5px;border-radius:6px;font-size:9px;font-weight:600;background:#dcfce7;color:#16a34a;margin-left:auto}
 .day-customer .tag-no-sign{display:inline-block;padding:1px 5px;border-radius:6px;font-size:9px;font-weight:600;background:#fef3c7;color:#92400e;margin-left:auto}
 .day-customer .tag-pending{display:inline-block;padding:1px 5px;border-radius:6px;font-size:9px;font-weight:600;background:#e0e7ff;color:#3730a3;margin-left:auto}
+.day-customer .tag-deposit{display:inline-block;padding:1px 5px;border-radius:6px;font-size:9px;font-weight:600;background:#ffedd5;color:#c2410c;border:1px solid #fed7aa;margin-left:auto}
 .followup-timeline{max-height:300px;overflow-y:auto;margin-bottom:12px}
 .followup-item{padding:10px 12px;border-left:3px solid #e2e8f0;margin-bottom:8px;border-radius:0 8px 8px 0;background:#fafbfc}
 .followup-item:hover{background:#eef4ff}
@@ -4564,7 +4565,7 @@ async function convertToStudent() {
 // 一次邀约 = 一条 trial_schedule；同一客户允许多条（二次上门 / 复访）
 // 单条邀约是否「已上门」：
 //   1) 本条 attended=true 优先；
-//   2) 历史补录漏标记 attended 的：场次日期已过 + 客户累计状态为已上门/已报名 → 仍视为已上门（保持历史统计口径）；
+//   2) 历史补录漏标记 attended 的：场次日期已过 + 客户累计状态为已上门/已上门定金/已报名 → 仍视为已上门（保持历史统计口径）；
 //   3) 未来场次不回溯套用客户状态，避免二次上门的新邀约被误标成「未报」。
 function _trialVisited(ts, cust) {
   if (ts.attended) return true;
@@ -4573,7 +4574,7 @@ function _trialVisited(ts, cust) {
   const c = cust || _customers.find(x => x.id === ts.customer_id);
   // 无关联场次的遗留记录按历史数据处理，沿用客户累计状态兜底；有场次但日期在未来的新邀约不回溯套用
   const isPast = !d || d <= toDateStr(new Date());
-  if (isPast && c && (c.status === '已上门未报名' || c.status === '已报名')) return true;
+  if (isPast && c && (c.status === '已上门未报名' || c.status === '已上门定金' || c.status === '已报名')) return true;
   return false;
 }
 // 取该客户最相关的一条排期：preferPending=true 优先「待上门」（承诺上门用），否则取最近一次「已上门」
@@ -4676,8 +4677,10 @@ function renderTrialCalendar() {
       html += '<div class="day-session"><div class="sess-title"><span>🕐 ' + (s.start_time||'') + ' ' + (s.title||'') + (s.teacher ? ' · ' + s.teacher : '') + (s.max_capacity ? ' (' + sessCustomers.length + '/' + s.max_capacity + ')' : '') + '</span><button class="sess-delete" title="删除场次" onclick="event.stopPropagation();deleteSession(' + s.id + ')">×</button></div>';
       // 该场次下的学员
       sessCustomers.forEach(c => {
+        // 定金学员已上门并交定金，显示橙色「定金」，不再误标为「待上门」；未来的二次邀约仍显示「待上门」
         const statusBadge = c.status === '已报名' ? '<span class="tag-converted">已报</span>' :
-                            (c.attended ? '<span class="tag-no-sign">未报</span>' : '<span class="tag-pending">待上门</span>');
+                            (c.status === '已上门定金' && c.attended ? '<span class="tag-deposit">定金</span>' :
+                            (c.attended ? '<span class="tag-no-sign">未报</span>' : '<span class="tag-pending">待上门</span>'));
         const rowClass = c.attended ? 'attended-row' : 'booked-row';
         html += '<div class="day-customer ' + rowClass + '" onclick="openFollowupModal(' + c.id + ')" title="' + (c.notes||'') + '">' +
           '<span class="dot ' + (c.attended ? 'attended' : 'booked') + '"></span>' +
@@ -6354,9 +6357,13 @@ function exportTrials() {
       date = d.substring(0, 10);
       time = d.length > 10 ? d.substring(11, 16) : '';
     }
-    // 状态与月历卡片一致，按「本次邀约」判定：已报 / 未报 / 待上门（不套用客户累计状态）
+    // 状态与月历卡片一致，按「本次邀约」判定：已报 / 定金 / 未报 / 待上门（不套用客户累计状态）
     let st = '';
-    if (c) st = c.status === '已报名' ? '已报' : (_trialVisited(sch, c) ? '未报' : '待上门');
+    if (c) {
+      const vis = _trialVisited(sch, c);
+      st = c.status === '已报名' ? '已报' :
+           (c.status === '已上门定金' && vis ? '定金' : (vis ? '未报' : '待上门'));
+    }
     return [date, time, title, booked, cap,
             c ? c.name || '' : '', c ? c.phone || '' : '', c ? c.parent || '' : '',
             c ? c.level || '' : '', st];
