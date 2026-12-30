@@ -2112,6 +2112,17 @@ const FIXED_COST_FIELDS = COST_FIELDS.slice(0, 6);
 const REST_COST_FIELDS = COST_FIELDS.slice(6);
 const FIXED_COST_SET = new Set(FIXED_COST_FIELDS.map(f => f[0]));
 
+// 课时分成「退费学员整人排除」的例外：
+// 王子谦 2026-12-30 退的是 102 课时批次的剩余 60 课时，已上课时仍按 2026-09-17
+// 既定口径参与分成（仅排除 14 课时批次 + 对应 8 月 10.5 / 9 月前 3.5 课时出勤）。
+// 其余退费学员继续整人不计入课时分成。
+const SPLIT_REFUND_KEEP = new Set(['王子谦']);
+function splitRefundedNames() {
+  const s = new Set((_refunds || []).map(r => (r.student_name || '').trim()).filter(Boolean));
+  SPLIT_REFUND_KEEP.forEach(n => s.delete(n));
+  return s;
+}
+
 // ═══════════════════════════════════════
 // 「合作老师课时费」自动联动「课时分成 · 全部班级合计」
 // 口径与 renderSplit() 完全一致（同一套批次池 / 出勤 FIFO / 分成比例），
@@ -2140,7 +2151,7 @@ function _partnerFeeAuto(year) {
   const totals = {}; months.forEach(m => totals[m] = 0);
   const getTeacherOf = c => (c.schedule && c.schedule.teacher) || c.teacher || '';
   const splitClasses = (_classes || []).filter(c => { const t = getTeacherOf(c); return t && t !== 'Dora'; });
-  const refundedNames = new Set((_refunds || []).map(r => (r.student_name || '').trim()).filter(Boolean));
+  const refundedNames = splitRefundedNames();
   const attByStudent = {}, batchByStudent = {};
   (_attendance || []).forEach(a => {
     if (Number(a.year) !== y) return;
@@ -5841,7 +5852,7 @@ function renderSplit() {
   const yearLbl = document.getElementById('splitYearLabel');
   const nameSearch = (document.getElementById('splitNameSearch').value || '').toLowerCase();
   // 已退费学员（refunds 表）不计入课时分成
-  const refundedNames = new Set((_refunds || []).map(r => (r.student_name || '').trim()).filter(Boolean));
+  const refundedNames = splitRefundedNames();
   // 初始化合作老师下拉（仅一次）：取班级 schedule.teacher（JSONB），排除非合作老师 Dora
   const getTeacherOf = c => (c.schedule && c.schedule.teacher) || c.teacher || '';
   if (teacherSel && teacherSel.options.length === 0) {
@@ -6203,6 +6214,7 @@ function exportSplit() {
   const months = [];
   for (let m = startMonth; m <= currentMonth; m++) months.push(m);
   const nameSearch = (document.getElementById('splitNameSearch').value || '').toLowerCase();
+  const refundedNames = splitRefundedNames();
   const getTeacherOf = c => (c.schedule && c.schedule.teacher) || c.teacher || '';
   let splitClasses = _classes.filter(c => getTeacherOf(c) === teacher)
     .sort((a, b) => (parseInt(String(a.name || '').replace(/\D/g, '')) || 9999) - (parseInt(String(b.name || '').replace(/\D/g, '')) || 9999));
