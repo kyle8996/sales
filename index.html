@@ -373,6 +373,8 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
 .tbl-split td.split-amt{color:#15803d;font-weight:700;font-size:14px}
 .split-typeNew{background:#dbeafe;color:#1e40af;padding:2px 8px;border-radius:20px;font-size:11px}
 .split-typeRen{background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:20px;font-size:11px}
+.split-statusGrad{display:inline-block;margin-left:5px;padding:1px 6px;border-radius:9px;background:#ede9fe;color:#7c3aed;font-size:10px;font-weight:600;vertical-align:middle}
+.split-statusRefund{display:inline-block;margin-left:5px;padding:1px 6px;border-radius:9px;background:#ffe4e6;color:#e11d48;font-size:10px;font-weight:600;vertical-align:middle}
 .tbl-split tbody tr[draggable="true"]{cursor:grab}
 .tbl-split tbody tr[draggable="true"]:active{cursor:grabbing}
 .tbl-split tbody tr[draggable="true"]:hover td{background:#f0f9ff!important}
@@ -810,6 +812,9 @@ header .user-info button:hover{background:rgba(255,255,255,.1);color:#fff}
           </label>
           <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#475569;font-weight:600">统计年份 <span id="splitYearSel"></span></label>
           <span style="font-size:12px;color:#94a3b8" id="splitYearLabel"></span>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#7c3aed;font-weight:600;cursor:pointer" title="默认隐藏毕业/退费学员行，已上课时的分成金额仍计入合计">
+            <input type="checkbox" id="showGradSplit" onchange="renderSplit()"> 🎓 显示毕业/退费学员
+          </label>
           <input type="text" id="splitNameSearch" placeholder="🔍 按姓名查询学员" oninput="renderSplit()" style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:7px;font-size:12px;min-width:160px">
           <div id="splitSummaryBar" style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap"></div>
         </div>
@@ -2129,6 +2134,18 @@ function splitRemainFinal(st, remain) {
   if (!st || st.name !== '王子谦') return remain;
   if (!(_refunds || []).some(r => (r.student_name || '').trim() === '王子谦')) return remain;
   return 0;
+}
+// 课时分成「显示毕业/退费学员」开关：默认只隐藏学员行，已上课时的分成金额照常计入合计与成本联动
+function splitHiddenStudent(st, refundedNames) {
+  if (!st) return false;
+  return st.status === '毕业' || refundedNames.has((st.name || '').trim());
+}
+function splitStatusTags(st) {
+  const name = (st.name || '').trim();
+  let s = '';
+  if (st.status === '毕业') s += '<span class="split-statusGrad">毕业</span>';
+  if ((_refunds || []).some(r => (r.student_name || '').trim() === name)) s += '<span class="split-statusRefund">退费</span>';
+  return s;
 }
 
 // ═══════════════════════════════════════
@@ -5861,6 +5878,8 @@ function renderSplit() {
   const nameSearch = (document.getElementById('splitNameSearch').value || '').toLowerCase();
   // 已退费学员（refunds 表）不计入课时分成
   const refundedNames = splitRefundedNames();
+  // 默认隐藏毕业/退费学员行，但金额照常计入合计（与确收明细口径一致）
+  const showGradSplit = document.getElementById('showGradSplit')?.checked || false;
   // 初始化合作老师下拉（仅一次）：取班级 schedule.teacher（JSONB），排除非合作老师 Dora
   const getTeacherOf = c => (c.schedule && c.schedule.teacher) || c.teacher || '';
   if (teacherSel && teacherSel.options.length === 0) {
@@ -5961,15 +5980,19 @@ function renderSplit() {
     const headCls = alt ? ' class="split-alt split-cls-row"' : ' class="split-cls-row"';
     const clsMonthSplit = {}; months.forEach(m => clsMonthSplit[m] = 0);
     let clsRows = '';
+    const hiddenCnt = showGradSplit ? 0 : stu.filter(s => splitHiddenStudent(s, refundedNames)).length;
+    const visibleCnt = stu.length - hiddenCnt;
 
     stu.forEach(st => {
+      const hiddenRow = !showGradSplit && splitHiddenStudent(st, refundedNames);
       const pool = poolOf(st, cls.id, cls);
       const ao = attOf(st);
       const att = ao.map, attAll = ao.all;
       // 无批次学员：单独一行
       if (pool.length === 0) {
+        if (hiddenRow) return;
         clsRows += '<tr' + rowCls + ' data-student-id="' + st.id + '" data-class-id="' + cls.id + '">'
-          + '<td class="name">' + (st.name || '') + '</td>'
+          + '<td class="name">' + (st.name || '') + splitStatusTags(st) + '</td>'
           + '<td><span class="split-typeRen">无批次</span></td>'
           + '<td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td>'
           + months.map(m => '<td class="mon">' + (att[m] > 0 ? fmt1(att[m]) : '—') + '</td><td class="mon">—</td>').join('')
@@ -6003,8 +6026,10 @@ function renderSplit() {
         // 合计按完整精度累加后再四舍五入（Excel口径），避免逐行四舍五入造成的0.1级偏差
         months.forEach(m => { const v = bMonth[bi][m]; clsMonthSplit[m] += v; monthTotals[m] += v; rowSplitTotal += v; });
         grandTotal += rowSplitTotal;
+        // 隐藏仅作用于显示行：上方金额已按全量累加，不删减已上课时的分成
+        if (hiddenRow) return;
         clsRows += '<tr' + rowCls + ' data-student-id="' + st.id + '" data-class-id="' + cls.id + '">'
-          + (first ? '<td class="name" rowspan="' + nB + '">' + (st.name || '') + '</td>' : '')
+          + (first ? '<td class="name" rowspan="' + nB + '">' + (st.name || '') + splitStatusTags(st) + '</td>' : '')
           + '<td>' + (b.isNew ? '<span class="split-typeNew">新招</span>' : '<span class="split-typeRen">续费</span>') + '</td>'
           + '<td>' + fmt1(b.hrs) + '</td>'
           + '<td>' + (b.pay > 0 ? '¥' + Math.round(b.pay) : '—') + '</td>'
@@ -6023,7 +6048,9 @@ function renderSplit() {
 
     // 班级标题行
     html += '<tr' + headCls + '><td colspan="' + (8 + months.length * 2 + 1) + '">📚 ' + cls.name
-      + ' <span style="font-weight:400;color:#475569">（' + stu.length + '人）</span>'
+      + ' <span style="font-weight:400;color:#475569">（' + visibleCnt + '人'
+      + (hiddenCnt > 0 ? '，<span style="color:#7c3aed">已隐藏' + hiddenCnt + '名毕业/退费学员（金额仍计入合计）</span>' : '')
+      + '）</span>'
       + (isNoSalesCutClass(cls) ? ' <span style="font-weight:400;color:#0369a1;background:#e0f2fe;padding:1px 8px;border-radius:10px;font-size:11px">不扣销售10%</span>' : '')
       + (HALF_HALF_CLASSES.indexOf(String((cls && cls.name) || '').trim().toUpperCase()) >= 0 ? ' <span style="font-weight:400;color:#7c3aed;background:#ede9fe;padding:1px 8px;border-radius:10px;font-size:11px">五五分成</span>' : '')
       + '</td></tr>';
@@ -6057,7 +6084,7 @@ function renderSplit() {
     + months.map(m => '<th>' + m + '月出勤</th><th class="split-cindy">' + m + '月课时分成</th>').join('')
     + '<th>剩余课时</th></tr>';
 
-  container.innerHTML = '<p style="font-size:12px;color:#64748b;margin:6px 0 12px">规则：参与分成课时费 = 课时费（缴费−书费）× 90%（新招）/ × 100%（续费）；K2007 班不扣销售10%，新招也按 100% 课时费参与分成，且为五五分成（Cindy 50%），其余班级四六分成（Cindy 40%）；分成课单价 = 参与分成课时费 ÷ 报名课时（保留1位小数）；当月课时分成 = 分成课单价 × 当月出勤 × 分成比例（多批次按缴费先后 FIFO 消耗）；剩余课时 = 报名课时 − 缴费起累计出勤（退费结清学员以退费后实际余额为准，如王子谦 102 课时批次已退剩余 60、显示 0）。学员行可拖拽排序（与教务系统实时同步）。</p>'
+  container.innerHTML = '<p style="font-size:12px;color:#64748b;margin:6px 0 12px">规则：参与分成课时费 = 课时费（缴费−书费）× 90%（新招）/ × 100%（续费）；K2007 班不扣销售10%，新招也按 100% 课时费参与分成，且为五五分成（Cindy 50%），其余班级四六分成（Cindy 40%）；分成课单价 = 参与分成课时费 ÷ 报名课时（保留1位小数）；当月课时分成 = 分成课单价 × 当月出勤 × 分成比例（多批次按缴费先后 FIFO 消耗）；剩余课时 = 报名课时 − 缴费起累计出勤（退费结清学员以退费后实际余额为准，如王子谦 102 课时批次已退剩余 60、显示 0）。默认隐藏毕业/退费学员行，其已上课时产生的分成金额仍照常计入合计；勾选「显示毕业/退费学员」可查看并导出这些学员。学员行可拖拽排序（与教务系统实时同步）。</p>'
     + '<div><table class="tbl-split"><thead>' + head + '</thead><tbody>' + html + '</tbody>'
     + '<tfoot><tr style="background:#fff;font-weight:700;font-size:15px;border-top:2px solid #cbd5e1">'
     + '<td colspan="8" style="text-align:left;font-size:15px;color:#0f172a">全部班级合计</td>'
@@ -6224,6 +6251,7 @@ function exportSplit() {
   for (let m = startMonth; m <= currentMonth; m++) months.push(m);
   const nameSearch = (document.getElementById('splitNameSearch').value || '').toLowerCase();
   const refundedNames = splitRefundedNames();
+  const showGradSplit = document.getElementById('showGradSplit')?.checked || false;
   const getTeacherOf = c => (c.schedule && c.schedule.teacher) || c.teacher || '';
   let splitClasses = _classes.filter(c => getTeacherOf(c) === teacher)
     .sort((a, b) => (parseInt(String(a.name || '').replace(/\D/g, '')) || 9999) - (parseInt(String(b.name || '').replace(/\D/g, '')) || 9999));
@@ -6241,6 +6269,7 @@ function exportSplit() {
     const clsMonthSplit = {}; months.forEach(m => clsMonthSplit[m] = 0);
     const clsRows = [];
     stu.forEach(st => {
+      const hiddenRow = !showGradSplit && splitHiddenStudent(st, refundedNames);
       const pool = _revenue_batches
         .filter(b => b.student_id === st.id && (!b.class_id || b.class_id === cls.id) && !(st.name === '王子谦' && Math.abs((parseFloat(b.hours) || 0) - 14) < 0.001))
         .sort((a, b) => (a.batch_order || 0) - (b.batch_order || 0))
@@ -6295,6 +6324,7 @@ function exportSplit() {
         }
       });
       if (pool.length === 0) {
+        if (hiddenRow) return;
         const row = [cls.name, st.name || '', '无批次', '', '', '', '', ''];
         months.forEach(m => { row.push(att[m]); row.push(''); });
         row.push('');
@@ -6312,6 +6342,7 @@ function exportSplit() {
           clsMonthSplit[m] += bMonth[bi][m]; grandTotal += bMonth[bi][m];
         });
         row.push(Math.round(splitRemainFinal(st, b.remain) * 10) / 10);
+        if (hiddenRow) return;
         clsRows.push(row);
       });
     });
