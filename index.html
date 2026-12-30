@@ -2142,10 +2142,10 @@ function splitHiddenStudent(st, refundedNames) {
 }
 function splitStatusTags(st) {
   const name = (st.name || '').trim();
-  let s = '';
-  if (st.status === '毕业') s += '<span class="split-statusGrad">毕业</span>';
-  if ((_refunds || []).some(r => (r.student_name || '').trim() === name)) s += '<span class="split-statusRefund">退费</span>';
-  return s;
+  // 已退费学员只标「退费」，不再叠加「毕业」标签
+  if ((_refunds || []).some(r => (r.student_name || '').trim() === name)) return '<span class="split-statusRefund">退费</span>';
+  if (st.status === '毕业') return '<span class="split-statusGrad">毕业</span>';
+  return '';
 }
 
 // ═══════════════════════════════════════
