@@ -2122,6 +2122,14 @@ function splitRefundedNames() {
   SPLIT_REFUND_KEEP.forEach(n => s.delete(n));
   return s;
 }
+// 退费结清后的剩余课时口径：王子谦 116 课时 = K1002(Dora) 14 课时已上完 + K2004(Cindy) 102 课时；
+// 后者已上 42、剩余 60 已全额退费，故课时分成中该批次剩余课时归零（已上部分分成照常按出勤计算）。
+// 以退费记录存在为前提：若删除退费记录，剩余课时自动恢复。
+function splitRemainFinal(st, remain) {
+  if (!st || st.name !== '王子谦') return remain;
+  if (!(_refunds || []).some(r => (r.student_name || '').trim() === '王子谦')) return remain;
+  return 0;
+}
 
 // ═══════════════════════════════════════
 // 「合作老师课时费」自动联动「课时分成 · 全部班级合计」
@@ -5990,6 +5998,7 @@ function renderSplit() {
       });
       pool.forEach((b, bi) => {
         const first = bi === 0;
+        const remainFinal = splitRemainFinal(st, b.remain);
         let rowSplitTotal = 0;
         // 合计按完整精度累加后再四舍五入（Excel口径），避免逐行四舍五入造成的0.1级偏差
         months.forEach(m => { const v = bMonth[bi][m]; clsMonthSplit[m] += v; monthTotals[m] += v; rowSplitTotal += v; });
@@ -6007,7 +6016,7 @@ function renderSplit() {
               // 出勤列由首行 rowspan 合并，后续批次行不再输出，避免整行错位
               (first ? '<td class="mon" rowspan="' + nB + '">' + (att[m] > 0 ? fmt1(att[m]) : '—') + '</td>' : '')
               + '<td class="mon split-amt">' + (bMonth[bi][m] > 0 ? fmtMoney(bMonth[bi][m]) : '—') + '</td>').join('')
-          + '<td>' + (b.remain > 0.001 ? fmt1(b.remain) : '0') + '</td>'
+          + '<td>' + (remainFinal > 0.001 ? fmt1(remainFinal) : '0') + '</td>'
           + '</tr>';
       });
     });
@@ -6048,7 +6057,7 @@ function renderSplit() {
     + months.map(m => '<th>' + m + '月出勤</th><th class="split-cindy">' + m + '月课时分成</th>').join('')
     + '<th>剩余课时</th></tr>';
 
-  container.innerHTML = '<p style="font-size:12px;color:#64748b;margin:6px 0 12px">规则：参与分成课时费 = 课时费（缴费−书费）× 90%（新招）/ × 100%（续费）；K2007 班不扣销售10%，新招也按 100% 课时费参与分成，且为五五分成（Cindy 50%），其余班级四六分成（Cindy 40%）；分成课单价 = 参与分成课时费 ÷ 报名课时（保留1位小数）；当月课时分成 = 分成课单价 × 当月出勤 × 分成比例（多批次按缴费先后 FIFO 消耗）；剩余课时 = 报名课时 − 缴费起累计出勤。学员行可拖拽排序（与教务系统实时同步）。</p>'
+  container.innerHTML = '<p style="font-size:12px;color:#64748b;margin:6px 0 12px">规则：参与分成课时费 = 课时费（缴费−书费）× 90%（新招）/ × 100%（续费）；K2007 班不扣销售10%，新招也按 100% 课时费参与分成，且为五五分成（Cindy 50%），其余班级四六分成（Cindy 40%）；分成课单价 = 参与分成课时费 ÷ 报名课时（保留1位小数）；当月课时分成 = 分成课单价 × 当月出勤 × 分成比例（多批次按缴费先后 FIFO 消耗）；剩余课时 = 报名课时 − 缴费起累计出勤（退费结清学员以退费后实际余额为准，如王子谦 102 课时批次已退剩余 60、显示 0）。学员行可拖拽排序（与教务系统实时同步）。</p>'
     + '<div><table class="tbl-split"><thead>' + head + '</thead><tbody>' + html + '</tbody>'
     + '<tfoot><tr style="background:#fff;font-weight:700;font-size:15px;border-top:2px solid #cbd5e1">'
     + '<td colspan="8" style="text-align:left;font-size:15px;color:#0f172a">全部班级合计</td>'
@@ -6302,7 +6311,7 @@ function exportSplit() {
           row.push(att[m]); row.push(v);
           clsMonthSplit[m] += bMonth[bi][m]; grandTotal += bMonth[bi][m];
         });
-        row.push(Math.round(b.remain * 10) / 10);
+        row.push(Math.round(splitRemainFinal(st, b.remain) * 10) / 10);
         clsRows.push(row);
       });
     });
