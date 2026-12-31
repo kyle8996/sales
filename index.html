@@ -4412,14 +4412,18 @@ async function openFollowupModal(cid) {
   // 试听场次属于懒加载数据，打开跟进弹窗前确保已拉取
   await ensureTrialData();
 
-  // 填充试听场次下拉（空着表示不预约）
+  // 填充试听场次下拉（空着表示不预约）：未来场次在前，历史场次单独分组可补录
   const sel = document.getElementById('fuTrialSession');
-  sel.innerHTML = '<option value="">-- 可选试听场次 --</option>';
-  // 只按日期过滤，不比较时分秒，避免当天场次被误隐藏
-  const todayStr = new Date().toISOString().slice(0,10);
-  _trialSessions.filter(s => s.session_date >= todayStr).forEach(s => {
-    sel.innerHTML += '<option value="' + s.id + '">' + s.session_date + ' ' + (s.start_time||'') + ' - ' + (s.title||'') + '</option>';
-  });
+  const todayStr = toDateStr(new Date());
+  const fmtOpt = (s, past) => '<option value="' + s.id + '">' + s.session_date + ' ' + (s.start_time||'')
+    + ' - ' + (s.title||'') + (past ? '（已过）' : '') + '</option>';
+  const future = _trialSessions.filter(s => s.session_date >= todayStr)
+    .sort((a, b) => a.session_date.localeCompare(b.session_date) || (a.start_time||'').localeCompare(b.start_time||''));
+  const past = _trialSessions.filter(s => s.session_date < todayStr)
+    .sort((a, b) => b.session_date.localeCompare(a.session_date) || (b.start_time||'').localeCompare(a.start_time||''));
+  sel.innerHTML = '<option value="">-- 可选试听场次 --</option>'
+    + future.map(s => fmtOpt(s, false)).join('')
+    + (past.length ? '<optgroup label="历史场次（补录）">' + past.map(s => fmtOpt(s, true)).join('') + '</optgroup>' : '');
   
   document.getElementById('followupModal').classList.add('show');
 }
