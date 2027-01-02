@@ -5322,6 +5322,10 @@ function buildRevenueData(yearOverride) {
 
     // 剩余课时池（用于“所选年份”的月度确收）
     const pool = batches.map(b => ({ remain: b.hours, unit_price: b.unit_price, date: b.date }));
+    // 跨年 FIFO：先按同一口径预消耗“所选年份之前”的全部出勤，
+    // 否则切换到 2027 时 1 月出勤会错误落在 2026 年已消耗完的旧批次单价上。
+    const pastAtt = _attendance.filter(a => a.student_id === student.id && Number(a.year) < year);
+    consumeAttendance(pool, pastAtt);
     const monthRevenue = {};
     months.forEach(m => monthRevenue[m] = 0);
     const overflow = consumeAttendance(pool, att, (m, deduct, b) => { monthRevenue[m] += deduct * b.unit_price; });
