@@ -2205,6 +2205,7 @@ function _partnerFeeAuto(year) {
           const splittable = splittableFee(isNew, pay - book, noSalesCut);
           return { cindyPer: hrs > 0 ? splittable / hrs : 0, remain: hrs, date: b.payment_date || '' };
         });
+      splitPreconsumePast(pool, st, y);
       if (!pool.length) return;
       // 出勤：与 renderSplit.attOf 同口径（含王子谦排除课时）
       const all = (attByStudent[st.id] || []).map(r => ({ m: r.m, h: r.h })).sort((a, b) => a.m - b.m);
@@ -2541,7 +2542,7 @@ function _onCostInput(input) {
 // 校区运营 · 在读人数变化（年份为行、1–12 月为列，数字可编辑，自动保存）
 // 固定跨年对照表：不随上方「统计年份」切换而变化
 // ═══════════════════════════════════════
-const ENROLL_YEARS = [2026, 2027];
+const ENROLL_YEARS = Array.from({ length: Math.max(1, REVENUE_YEAR - 2026 + 1) }, (_, i) => 2026 + i);
 function _enrollValOf(year, month) {
   const r = (_enrollCounts || []).find(x => Number(x.year) === Number(year) && Number(x.month) === Number(month));
   return r ? (parseFloat(r.headcount) || 0) : 0;
@@ -5859,6 +5860,37 @@ function splitAttExcl(name) {
   if (name === '王子谦') return { 8: 10.5, 9: 3.5 };
   return null;
 }
+// 分成跨年 FIFO：预消耗「所选年份之前」的有效出勤，
+// 避免新年出勤错误落在往年已耗尽批次的分成单价上；同时让剩余课时跨年连续。
+function splitPreconsumePast(pool, st, year) {
+  const ex = splitAttExcl(st.name);
+  const past = (_attendance || [])
+    .filter(a => a.student_id === st.id && Number(a.year) < Number(year) && (parseFloat(a.hours) || 0) > 0)
+    .map(a => ({ y: Number(a.year), m: Number(a.month), h: parseFloat(a.hours) || 0 }))
+    .sort((a, b) => a.y - b.y || a.m - b.m);
+  if (ex) {
+    const left = {};
+    Object.keys(ex).forEach(k => left[k] = ex[k]);
+    past.forEach(r => {
+      const e = left[r.m] || 0;
+      if (e <= 0) return;
+      const d = Math.min(r.h, e);
+      r.h -= d; left[r.m] = e - d;
+    });
+  }
+  past.forEach(rec => {
+    let need = rec.h;
+    if (need <= 0.0001) return;
+    const monthUpper = rec.y + '-' + (rec.m < 10 ? '0' + rec.m : rec.m) + '-31';
+    for (const b of pool) {
+      if (b.date && b.date !== '年前缴费' && b.date > monthUpper) continue;
+      if (b.remain <= 0) continue;
+      const d = Math.min(need, b.remain);
+      b.remain -= d; need -= d;
+      if (need <= 0.001) break;
+    }
+  });
+}
 
 // 班级分成规则特例：不扣销售10%提成，新招 batch 也按 100% 课时费参与分成（等同续费）
 const NO_SALES_CUT_CLASSES = ['K2007'];
@@ -5994,6 +6026,7 @@ function renderSplit() {
     stu.forEach(st => {
       const hiddenRow = !showGradSplit && splitHiddenStudent(st, refundedNames);
       const pool = poolOf(st, cls.id, cls);
+      splitPreconsumePast(pool, st, year);
       const ao = attOf(st);
       const att = ao.map, attAll = ao.all;
       // 无批次学员：单独一行
@@ -6292,6 +6325,7 @@ function exportSplit() {
           return { isNew, pay, book, fee, hrs, splittable,
             cindyPer, cindyPerR: Math.round(cindyPer * 10) / 10, remain: hrs, date: b.payment_date || '' };
         });
+      splitPreconsumePast(pool, st, year);
       const att = {}; months.forEach(m => att[m] = 0);
       const all = [];
       _attendance.forEach(a => {
