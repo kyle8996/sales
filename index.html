@@ -5442,6 +5442,17 @@ function buildRevenueData(yearOverride) {
   return { year, currentMonth, startMonth, months, classes, grandTotal, remainingTotal, monthlyTotals, nopriceCount };
 }
 
+// 校区总确收合计：自 2026 年开业以来所有年度的确收之和
+// 与所选年份无关；表格月度列与底部「全机构确收合计」仍按所选年份显示
+function calcCampusTotalRevenue(currentYearData) {
+  let total = 0;
+  for (let y = 2026; y <= REVENUE_YEAR; y++) {
+    if (currentYearData && currentYearData.year === y) total += currentYearData.grandTotal;
+    else total += buildRevenueData(y).grandTotal;
+  }
+  return Math.round(total * 10) / 10;
+}
+
 function renderRevenue() {
   const container = document.getElementById('revenueContainer');
   if (!container) return;
@@ -5456,16 +5467,16 @@ function renderRevenue() {
   // 顶部工具栏三项金额：与页面底部合计完全同源，免得每次滚动到最底下查看
   const sumBar = document.getElementById('revSummaryBar');
   if (sumBar) {
-    const pill = (label, val, color, bg, border) =>
-      '<span style="display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid ' + border + ';border-radius:8px;background:' + bg + ';font-size:12px;color:#475569;white-space:nowrap">' +
+    const pill = (label, val, color, bg, border, title) =>
+      '<span' + (title ? ' title="' + title + '"' : '') + ' style="display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid ' + border + ';border-radius:8px;background:' + bg + ';font-size:12px;color:#475569;white-space:nowrap">' +
       label + '<b style="font-size:15px;color:' + color + '">¥' + val + '</b></span>';
     sumBar.innerHTML =
       pill('本月确收（' + currentMonth + '月）', (monthlyTotals[currentMonth] || 0).toFixed(1), '#2563eb', '#eff6ff', '#bfdbfe') +
-      pill('校区总确收合计', grandTotal.toFixed(1), '#1d4ed8', '#eef2ff', '#c7d2fe') +
+      pill('校区总确收合计', calcCampusTotalRevenue(data).toFixed(1), '#1d4ed8', '#eef2ff', '#c7d2fe', '2026年开业以来累计确收（含往年归档），不随年份切换变化') +
       pill('未消耗课时费用(截至今天)', String(Math.round(remainingTotal)), '#ea580c', '#fff7ed', '#fed7aa');
   }
 
-  let html = '<p style="font-size:12px;color:#64748b;margin:6px 0 12px">确收 = 本月实际出勤课时 × 课单价（按缴费批次先进先出 FIFO 精确匹配，处理课单价前后不同的情况）。统计区间：' + year + '年' + startMonth + '月–' + year + '年' + currentMonth + '月。「未消耗课时费用」固定按截至今天计算，不随年份切换变化。' +
+  let html = '<p style="font-size:12px;color:#64748b;margin:6px 0 12px">确收 = 本月实际出勤课时 × 课单价（按缴费批次先进先出 FIFO 精确匹配，处理课单价前后不同的情况）。统计区间：' + year + '年' + startMonth + '月–' + year + '年' + currentMonth + '月。顶部「校区总确收合计」为 2026 年开业以来累计，表格与底部合计按所选年份显示。「未消耗课时费用」固定按截至今天计算，不随年份切换变化。' +
     (nopriceCount > 0 ? ' <span style="color:#dc2626">红色行共 ' + nopriceCount + ' 名学员未设置课单价，未计入合计；点击右侧「编辑」即可录入缴费批次。</span>' : '') +
     '</p>' +
     '<div><table class="rev-table">' +
